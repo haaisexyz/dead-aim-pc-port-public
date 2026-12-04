@@ -1,0 +1,54 @@
+# Game data: never commit anything that comes from the disc
+*.iso
+*.bin
+*.img
+*.cue
+*.mdf
+*.chd
+SLUS_*
+disco/
+disc/
+mods/textures/*
+!mods/textures/README.txt
+
+# Everything generated from the user's disc during the build
+.build/
+bin/
+*.exe
+*.o
+*.map
+recomp/fsr_gl.h
+
+# Per-user files written while playing
+config/rda.ini
+config/rda.ini.*.tmp
+texture-source/
+recovery/
+mods/textures/000-Local 4K/
+logs/
+saves/
+*.gsd
+*.bmp
+
+# Misc
+__pycache__/
+*.pyc
+launcher/app.ico
+*.bak
+*.log
+
+# Local release packages, helpers and optional third-party patches
+*.zip
+*.7z
+*.dll
+*.pnach
+
+# Atalhos locais
+*.lnk
+
+# Files created from the disc or by local packaging
+/config/aim_pose.bin
+/Resident Evil - Dead Aim*/
+*.elf
+*.tar
+*.tar.gz

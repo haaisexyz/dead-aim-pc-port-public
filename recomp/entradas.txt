@@ -1,0 +1,16 @@
+0x00110EB8  # callback da biblioteca MPEG
+0x001DBAE0  # chamado por 0x1D7B04 (região do CActorPlayer)
+0x002288DC  # aprendido em execução (ra=0x001D5BD8)
+0x00110BB0
+0x00100588  # desvio de outra função para o meio desta (divisão errada)
+0x00119610  # desvio de outra função para o meio desta (divisão errada)
+0x00119AC8  # desvio de outra função para o meio desta (divisão errada)
+0x0011A540  # desvio de outra função para o meio desta (divisão errada)
+0x0011A558  # desvio de outra função para o meio desta (divisão errada)
+0x0011A570  # desvio de outra função para o meio desta (divisão errada)
+0x001236E0  # desvio de outra função para o meio desta (divisão errada)
+0x00126AF8  # desvio de outra função para o meio desta (divisão errada)
+0x00129E28  # desvio de outra função para o meio desta (divisão errada)
+0x0012BCC0  # desvio de outra função para o meio desta (divisão errada)
+0x001DBAB4  # desvio de outra função para o meio desta (divisão errada)
+0x00235190  # desvio de outra função para o meio desta (divisão errada)

@@ -1,0 +1,10 @@
+PASTA MODS - Resident Evil: Dead Aim (PC)
+
+Cada arquivo .pnach desta pasta e um mod. Ligue e desligue os mods no launcher (menu MODS).
+
+- Formato: o mesmo dos patches do PCSX2 (linhas "patch=1,EE,ENDERECO,tipo,VALOR").
+  Patches feitos para o PCSX2 nesta versao do jogo (SLUS-20669, CRC FBB5290C) funcionam aqui.
+- Os mods mudam o proprio codigo do jogo. Por isso, quando a lista de mods ativos muda, o launcher
+  reconstroi o jogo uma vez (cerca de 2 minutos). Depois disso ele abre direto.
+- widescreen_16x9 e sem_entrelacamento tambem sao ligados pela tela GRAFICOS.
+- Para criar um mod, copie um destes arquivos, troque o nome e as linhas "patch=".
