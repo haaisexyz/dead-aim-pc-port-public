@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Builds the port from the user's own disc image (no bash needed).
+
+  python tools/build.py --iso "<disc.iso>" [--gcc-dir <mingw64\\bin>] [--jobs N]
+
+Steps (everything taken from the game is produced here, inside .build/ and bin/):
+  1. copy SLUS_206.69 out of the disc image (SHA-1 checked)        -> .build/SLUS_206.69
+  2. generate the function tables from it                          -> .build/config/
+  3. translate the game code to C                                  -> .build/gen/
+  4. prepare and translate known vector-unit programs from the disc and local captures    -> .build/gen/vu*_nativo.c
+  5. compile and link                                              -> bin/rda_jogo.exe
+
+Incremental: objects newer than their sources are kept, so a rebuild after playing (new
+vector-unit programs in disco\\) only compiles those and relinks.
+Progress is printed as lines "PROGRESS <done> <total> <text>" for the launcher.
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from get_elf import SHA1
+from prepare_vu import prepare
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RECOMP = os.path.join(ROOT, "recomp")
+GSGL = os.path.join(RECOMP, "gsgl")
+B = os.path.join(ROOT, ".build")
+GEN, OBJ, CFG = os.path.join(B, "gen"), os.path.join(B, "obj"), os.path.join(B, "config")
+ELF = os.path.join(B, "SLUS_206.69")
+EXE = os.path.join(ROOT, "bin", "rda_jogo.exe")
+
+RUNTIME = ["ee_rt", "iop_hle", "ee_ops", "cdvd_hle", "dma", "gs", "gs_thread", "threads", "ipu", "vu", "vu_core0",
+           "vu_core1", "vu1_nat_rt", "audio", "spu", "mods", "mc_hle", "fsr_con", "win_main"]
+RENDERER = ["gs", "gs_mem", "gs_gl", "textures", "aa", "render/gl_loader", "gsgl_ponte", "hdpack", "sdl_compat"]
+IMGUI = ["imgui", "imgui_draw", "imgui_tables", "imgui_widgets", "imgui_impl_win32", "imgui_impl_opengl2"]
+LIBS = ["-lwinmm", "-lopengl32", "-lgdi32", "-luser32", "-ldwmapi", "-limm32", "-lcomdlg32",
+        "-lwindowscodecs", "-lole32", "-luuid", "-ld3d11", "-ld3d12", "-ldxgi"]
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def progress(done, total, text):
+    say("PROGRESS %d %d %s" % (done, total, text))
+
+
+def rel(p):
+    """GCC and its linker get paths relative to the project folder: they only handle names in the
+    Windows code page, and the project may sit in a folder with other letters."""
+    return os.path.relpath(p, ROOT).replace(os.sep, "/")
+
+
+def run(cmd, log=None):
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = r.stdout.decode("utf-8", "replace")
+    if log:
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(out)
+    if r.returncode != 0:
+        say(out[-4000:])
+        raise SystemExit("error: command failed: " + " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd[:4])) + " ...")
+    return out
+
+
+def newer(target, *sources):
+    if not os.path.exists(target):
+        return False
+    t = os.path.getmtime(target)
+    return all(os.path.getmtime(s) <= t for s in sources if os.path.exists(s))
+
+
+def file_hash(paths):
+    h = hashlib.sha1()
+    for p in paths:
+        with open(p, "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--iso", required=True)
+    ap.add_argument("--gcc-dir", default="")
+    ap.add_argument("--jobs", type=int, default=max(1, os.cpu_count() or 4))
+    a = ap.parse_args()
+    py = sys.executable
+    gcc = os.path.join(a.gcc_dir, "gcc.exe") if a.gcc_dir else "gcc"
+    gxx = os.path.join(a.gcc_dir, "g++.exe") if a.gcc_dir else "g++"
+    if a.gcc_dir:
+        os.environ["PATH"] = a.gcc_dir + os.pathsep + os.environ.get("PATH", "")
+        # GCC's temporary files go next to the tools (the launcher keeps them in a plain-ASCII folder)
+        tmp = os.environ.get("RDA_BUILD_TEMP") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(a.gcc_dir))), "tmp")
+        os.makedirs(tmp, exist_ok=True)
+        os.environ["TMP"] = os.environ["TEMP"] = os.environ["TMPDIR"] = tmp
+    for d in (GEN, OBJ, CFG, os.path.dirname(EXE), os.path.join(ROOT, "disco", "vu1"), os.path.join(ROOT, "disco", "vu0")):
+        os.makedirs(d, exist_ok=True)
+
+    # 1. executable from the disc (only when the disc changes)
+    progress(0, 100, "Reading the game executable from your disc")
+    stamp = os.path.join(B, "iso.txt")
+    disc_stat = os.stat(a.iso)
+    iso_id = f"{os.path.abspath(a.iso)}|{disc_stat.st_size}|{disc_stat.st_mtime_ns}"
+    if not (os.path.exists(ELF) and os.path.exists(stamp)
+            and open(stamp, encoding="utf-8").read() == iso_id and file_hash([ELF]) == SHA1):
+        temporary_elf = ELF + ".new"
+        run([py, os.path.join(ROOT, "tools", "get_elf.py"), a.iso, temporary_elf])
+        os.replace(temporary_elf, ELF)
+        with open(stamp, "w", encoding="utf-8") as f:
+            f.write(iso_id)
+
+    # 2. function tables
+    progress(3, 100, "Mapping the game code")
+    fcsv = os.path.join(CFG, "functions.csv")
+    if not newer(fcsv, ELF, os.path.join(ROOT, "tools", "analyze_elf.py")):
+        run([py, os.path.join(ROOT, "tools", "analyze_elf.py"), ELF, CFG])
+
+    # 3. game code -> C (only when the executable, the tables or the recompiler change)
+    progress(6, 100, "Translating the game code to C")
+    gen_stamp = os.path.join(GEN, "stamp.txt")
+    gen_id = file_hash([ELF, fcsv, os.path.join(RECOMP, "recomp.py"), os.path.join(RECOMP, "hle.txt"), os.path.join(RECOMP, "entradas.txt")])
+    if not (os.path.exists(gen_stamp) and open(gen_stamp).read() == gen_id):
+        for f in os.listdir(GEN):
+            if f.startswith("parte_") or f in ("funcs.h", "tabela.c"):
+                os.remove(os.path.join(GEN, f))
+        run([py, os.path.join(RECOMP, "recomp.py"), ELF, fcsv, GEN], log=os.path.join(B, "recomp.log"))
+        with open(gen_stamp, "w") as f:
+            f.write(gen_id)
+
+    # 4. Restore known VU variants from this disc and include additional local captures.
+    progress(10, 100, "Reading known vector programs from your disc")
+    with tempfile.TemporaryDirectory(prefix="vu-seed-", dir=B) as seeds:
+        ready = prepare(a.iso, os.path.join(ROOT, "tools", "vu_disc_catalog.json"),
+                        seeds, lambda n, total: progress(10 + (3 * n // total), 100,
+                                                        f"Checking vector program {n} of {total}"))
+        say(f"Disc VU preparation: {ready[0]} VU0 and {ready[1]} VU1 variants verified")
+        # The catalog only reads an image of exactly the catalogued size. The programs are also taken from
+        # the game executable itself (SHA-1 checked above, so the same for every dump): native vector code
+        # from the first session on any disc image, not only after playing and rebuilding.
+        progress(13, 100, "Reading vector programs from the game executable")
+        exe_seeds = {u: os.path.join(seeds, f"exe_vu{u}") for u in (0, 1)}
+        for unit in (0, 1):
+            args = [py, os.path.join(RECOMP, "vu_extrai.py"), ELF, exe_seeds[unit]]
+            if unit == 0:
+                args.append("--vu0")
+            say(run(args).strip())
+        progress(14, 100, "Translating vector programs")
+        for unit in (0, 1):
+            name = f"vu{unit}"
+            args = [py, os.path.join(RECOMP, "vu1_tradutor.py"),
+                    os.path.join(ROOT, "disco", name), os.path.join(GEN, name + "_nativo.c.new"),
+                    "--seed-dir", seeds, "--seed-dir", exe_seeds[unit]]
+            if unit == 0:
+                args.append("--vu0")
+            say(run(args).strip())
+    for n in ("vu1_nativo.c", "vu0_nativo.c"):   # keep the old file (and its object) when nothing changed
+        new, old = os.path.join(GEN, n + ".new"), os.path.join(GEN, n)
+        if os.path.exists(old) and open(new, "rb").read() == open(old, "rb").read():
+            os.remove(new)
+        else:
+            os.replace(new, old)
+    if not os.path.exists(os.path.join(RECOMP, "fsr_gl.h")):
+        run([py, os.path.join(RECOMP, "gera_fsr.py")])
+
+    # 5. compile
+    cc = [gcc, "-fpermissive", "-O2", "-w", "-fno-strict-aliasing", "-I" + rel(RECOMP), "-I" + rel(GEN)]
+    glcc = [gcc, "-fpermissive", "-std=gnu11", "-O2", "-w", "-I" + rel(os.path.join(GSGL, "compat")), "-I" + rel(GSGL), "-I" + rel(os.path.join(GSGL, "terceiros"))]
+    cxx = [gxx, "-O2", "-w", "-I" + rel(RECOMP), "-I" + rel(os.path.join(RECOMP, "imgui"))]
+    hdr_rt = [os.path.join(RECOMP, f) for f in os.listdir(RECOMP) if f.endswith((".h", ".inc"))]
+    hdr_gl = [os.path.join(dp, f) for dp, _, fs in os.walk(GSGL) for f in fs if f.endswith(".h")]
+    jobs = []   # (source, object, command, extra dependencies)
+    for f in sorted(os.listdir(GEN)):
+        if f.endswith(".c"):
+            src = os.path.join(GEN, f); obj = os.path.join(OBJ, f[:-2] + ".o")
+            jobs.append((src, obj, cc + ["-c", rel(src), "-o", rel(obj)], [os.path.join(GEN, "funcs.h"), os.path.join(RECOMP, "ee.h")]))
+    for f in RUNTIME:
+        src = os.path.join(RECOMP, f + ".c"); obj = os.path.join(OBJ, f + ".o")
+        jobs.append((src, obj, cc + ["-DRDA_SEM_MAIN", "-c", rel(src), "-o", rel(obj)], hdr_rt))
+    for f in RENDERER:
+        src = os.path.join(GSGL, f.replace("/", os.sep) + ".c"); obj = os.path.join(OBJ, "gl_" + os.path.basename(f) + ".o")
+        jobs.append((src, obj, glcc + ["-c", rel(src), "-o", rel(obj)], hdr_gl))
+    for f in IMGUI:
+        src = os.path.join(RECOMP, "imgui", f + ".cpp"); obj = os.path.join(OBJ, "im_" + f + ".o")
+        jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], []))
+    src = os.path.join(RECOMP, "menu_imgui.cpp"); obj = os.path.join(OBJ, "menu_imgui.o")
+    jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], [os.path.join(RECOMP, "menu_cfg.h")]))
+    for backend in ("dx11_window", "dx12_window"):
+        src = os.path.join(RECOMP, backend + ".cpp"); obj = os.path.join(OBJ, backend + ".o")
+        headers = [backend + ".h", "dx_output.h"]
+        if backend == "dx12_window":
+            headers.extend(("dx12_scene.h", "dx12_native_window.h"))
+        jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)],
+                     [os.path.join(RECOMP, header) for header in headers]))
+
+    # Compiler identity and the full build recipe invalidate cached objects.
+    build_key = hashlib.sha256()
+    for tool in (gcc, gxx):
+        build_key.update(run([tool, "--version"]).encode("utf-8"))
+    build_key.update(file_hash([__file__]).encode("ascii"))
+    build_stamp = os.path.join(OBJ, "build-key.txt")
+    try:
+        with open(build_stamp, encoding="ascii") as stamp_file:
+            cached_key = stamp_file.read()
+    except FileNotFoundError:
+        cached_key = ""
+    key = build_key.hexdigest()
+    todo = [j for j in jobs if cached_key != key or not newer(j[1], j[0], *j[3])]
+    if todo and os.path.exists(build_stamp):
+        os.remove(build_stamp)
+    total, done = len(todo), 0
+    if todo:
+        # biggest first, so the long files do not end up alone at the end
+        todo.sort(key=lambda j: -os.path.getsize(j[0]))
+        with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+            futs = {ex.submit(run, j[2]): j for j in todo}
+            for fu in concurrent.futures.as_completed(futs):
+                fu.result()
+                done += 1
+                progress(18 + int(77 * done / total), 100, "Compiling (%d of %d)" % (done, total))
+
+    # 6. link
+    objs = [j[1] for j in jobs]
+    if todo or not newer(EXE, *objs):
+        progress(96, 100, "Linking")
+        tmp = EXE + ".new"
+        run([gxx, "-mwindows", "-static", "-o", rel(tmp)] + [rel(o) for o in objs] + LIBS + ["-Wl,--stack,67108864"])
+        os.replace(tmp, EXE)
+    with open(build_stamp, "w", encoding="ascii") as stamp_file:
+        stamp_file.write(key)
+    progress(100, 100, "Ready")
+    say("OK: " + EXE)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,9 @@
+Código de terceiros usado pelo renderizador (pasta recomp\gsgl)
+================================================================
+- recvx-enhanced-port (renderizador do GS, anti-serrilhado, texturas HD): MIT,
+  (c) 2026 aikatore and contributors — LICENSE_recvx-enhanced-port.txt
+  (o SMAA dentro de aa.c / smaa_tables.h: MIT, (C) 2013 Jorge Jimenez e outros; ver o aviso em aa.c)
+- xxHash 0.8.3 (terceiros/xxhash.h): BSD-2-Clause, (c) Yann Collet — terceiros/LICENSE_xxHash.txt
+- bcdec (terceiros/bcdec.h): MIT ou Unlicense, Sergii "iOrange" Kudlai — licença no fim do arquivo
+- stb_image (terceiros/stb_image.h): domínio público ou MIT, Sean Barrett — licença no fim do arquivo
+Port nativo do Dead Aim por haaisexyz.

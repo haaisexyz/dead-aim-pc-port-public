@@ -1,0 +1,10 @@
+# Funções da biblioteca da Sony substituídas por código nosso (HLE). endereço nome
+0x00133A10 sif_bind_rpc
+0x00133BE0 sif_call_rpc
+0x00133DD0 sif_check_stat_rpc
+0x00133758 sif_get_other_data
+0x00138470 sif_load_module
+0x00132000 tty_write
+0x001332F0 nada  # sceSifWriteBackDCache: cache do PS2, sem efeito no PC
+# 0x00161EB8 video_provisorio  # PROVISÓRIO: tocador de vídeo; sai na hora até o decodificador MPEG (Etapa 4) ficar pronto
+0x00232C30 proj_tela  # parâmetros da projeção (opção widescreen)

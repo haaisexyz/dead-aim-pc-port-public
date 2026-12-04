@@ -1,0 +1,99 @@
+# Resident Evil: Dead Aim PC Port
+
+**[English](#english) · [Português](#português) · [Alpha 1.0.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha)**
+
+> **⚠️ ALPHA 1.0.0 — EXPECT BUGS**
+>
+> This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
+>
+> **⚠️ ALPHA 1.0.0 — ESPERE ENCONTRAR BUGS**
+>
+> Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
+
+## English
+
+Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
+
+### Installing Alpha 1.0.0
+
+1. Download **DeadAimPort-alpha-1.0.0.zip** from the [Alpha 1.0.0 release](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha) and extract it into a new, empty folder.
+2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
+3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
+4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
+
+On first launch, the launcher downloads about 290 MB of build tools from official sources, verifies them with SHA-256, and builds the game locally from your ISO. This step requires internet access. The game still reads the ISO after setup. Build tools are stored in `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+If you are upgrading, copy `saves\` and, to keep your settings, `config\rda.ini` into the new folder. Use **Change ISO** if the image has moved.
+
+### Optional No-Interlacing patch
+
+The **No-Interlacing** patch comes from the PCSX2 community. The original file is maintained in the [PCSX2 patch collection](https://github.com/PCSX2/pcsx2_patches/blob/main/patches/SLUS-20669_FBB5290C.pnach). Its history records that [stenzek](https://github.com/PCSX2/pcsx2_patches/commit/0e479ab0cd69dd1cbe19acd61b120b8b33eb952e) added it to the collection.
+
+Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5290C.pnach** under **mods**, and restart the game. The port applies the **No-Interlacing** section from the local file. To disable it, remove the file from **mods** and restart. The patch file is available separately.
+
+### Requirements
+
+- 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
+- An ISO made from your own original USA disc (**SLUS-20669**).
+- About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### Highlights
+
+- Optional over-the-shoulder camera with mouse look, camera-relative **WASD**, side-stepping while aiming, and adjustable field of view.
+- **R** requests a reload in shoulder mode. The combat HUD shows when reloading is in progress.
+- Mouse support in menus and the **Tab** inventory, settings via **F1**, and a confirmation dialog when selecting **Restart** during play.
+- Borderless 16:9 display, Direct3D 12 or Direct3D 11 presentation, FSR 1.0, and NVIDIA Image Scaling.
+- Local preparation of vector-unit programs during the first build.
+
+Full campaign testing is still in progress. GunCon 2 and frame interpolation above 60 FPS are outside the scope of this alpha. If preparation fails, check `.build\build.log`. For in-game issues, check `logs\rda_jogo.log`.
+
+### Source and credits
+
+The ZIP includes the launcher, port source code, and documentation. The ISO, PS2 executable, models, textures, audio, video, and code generated from the disc stay on your computer. To build the launcher from source, run `launcher\build.cmd` from the project root.
+
+Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks identify the compatible game. The project's own code is under the [MIT license](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party licenses. Rights holders can contact the maintainer through the [maintainer's profile](https://github.com/haaisexyz).
+
+---
+
+## Português
+
+Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
+
+### Instalação da Alpha 1.0.0
+
+1. Baixe **DeadAimPort-alpha-1.0.0.zip** na [release Alpha 1.0.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha) e extraia o pacote em uma pasta nova e vazia.
+2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
+3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
+4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
+
+Na primeira abertura, o launcher baixa cerca de 290 MB de ferramentas de fontes oficiais, verifica os arquivos por SHA-256 e compila o jogo localmente a partir da sua ISO. É preciso ter internet nessa etapa. O jogo continua usando a ISO depois da instalação. As ferramentas ficam em `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+Se você já jogava uma versão anterior, copie `saves\` e, se quiser preservar as configurações, `config\rda.ini` para a pasta nova. Use **Change ISO** se o caminho da imagem tiver mudado.
+
+### Patch No-Interlacing (opcional)
+
+O patch **No-Interlacing** vem da comunidade do PCSX2. O arquivo original é mantido na [coleção de patches do PCSX2](https://github.com/PCSX2/pcsx2_patches/blob/main/patches/SLUS-20669_FBB5290C.pnach). O histórico registra a inclusão na coleção por [stenzek](https://github.com/PCSX2/pcsx2_patches/commit/0e479ab0cd69dd1cbe19acd61b120b8b33eb952e).
+
+Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C.pnach** na pasta **mods** e reinicie o jogo. O port aplica a seção **No-Interlacing** do arquivo local. Para desativar, remova o arquivo da pasta **mods** e reinicie. O arquivo do patch é obtido separadamente.
+
+### Requisitos
+
+- Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
+- ISO do seu disco original americano (**SLUS-20669**).
+- Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Destaques
+
+- Câmera sobre o ombro opcional, com mouse, movimento **WASD** relativo à câmera, passos laterais ao mirar e campo de visão ajustável.
+- **R** solicita recarga no modo sobre o ombro. A HUD indica a recarga em andamento.
+- Mouse nos menus e no inventário (**Tab**), configurações em **F1** e confirmação ao escolher **Restart** nas opções durante o jogo.
+- Tela cheia sem bordas em 16:9, apresentação por Direct3D 12 ou Direct3D 11, FSR 1.0 e NVIDIA Image Scaling.
+- Preparação local dos programas das unidades vetoriais na primeira compilação.
+
+A campanha completa ainda está em teste. GunCon 2 e interpolação acima de 60 FPS estão fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
+
+### Código-fonte e créditos
+
+O ZIP inclui o launcher, o código-fonte do port e a documentação. A ISO, o executável de PS2, os modelos, as texturas, o áudio, os vídeos e o código gerado a partir do disco ficam no seu computador. Para compilar o launcher a partir do código-fonte, execute `launcher\build.cmd` na raiz do projeto.
+
+Projeto de fãs por **haaisexyz**, sem vínculo com Capcom ou Sony. As marcas identificam o jogo compatível. O código próprio usa a [licença MIT](LICENSE). Os componentes de terceiros têm as licenças listadas em [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Titulares de direitos podem entrar em contato pelo [perfil do mantenedor](https://github.com/haaisexyz).

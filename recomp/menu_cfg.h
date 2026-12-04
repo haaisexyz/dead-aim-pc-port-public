@@ -1,0 +1,294 @@
+// menu_cfg.h — ponte entre a janela (win_main.c, em C) e o menu F1 (menu_imgui.cpp, Dear ImGui em C++).
+// Port nativo do Dead Aim por haaisexyz.
+#pragma once
+#include <math.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct
+{
+    // configurações (o menu muda direto; depois chama aplicou(item))
+    float* mouse_sens; int *mouse_inv, *mouse_on, *bot_esq, *bot_dir;   // bot_*: índice em bot_nomes
+    int *volume, *fps_on, *ws, *fs, *escala, *nitidez, *aa, *vsync, *threads, *vu1par, *entrel;
+    int *res_int, *aa_r, *dith, *brilho, *contraste, *gama, *texturas_hd;
+    int *aim_laser;
+    int *crosshair_style, *crosshair_color, *crosshair_size;
+    int *modern_look, *dx_sharpen;   // saída Direct3D: pós-processamento moderno e nitidez
+    int *interp;                     // quadros intermediários (acima de 60 FPS)
+    int *camera_ombro;               // câmera de ombro (config; vale ao reiniciar)
+    int ombro_ativo;                 // câmera de ombro em uso agora
+    int *cam_fov, *cam_moveis; float (*cam_fov_base)(void);   // câmera de ombro: FOV vertical (0 = do jogo), recuo em móveis
+    int *ui_sons;                    // sons da interface
+    int *mouse_separado, *mira_moderna, *mouse_girar; float* mira_sens;   // mira pelo mouse (mods.c)
+    const char* const* bot_nomes; int n_bot;
+    // estado (só leitura)
+    int aa_ok, W, H, fw, fh, n_trab; float fps; const char* gpu; const char* output;
+    const char* scaling_active;
+    int gl_ok, escala_atual;   // renderizador gsgl ligado; resolução interna em uso
+    void (*aplicou)(int item);   // item: ver MENU_* abaixo
+    unsigned (*cheats)(void);
+    void (*set_cheats)(unsigned flags);
+    int (*move_speed)(void);
+    void (*set_move_speed)(int percent);
+    void (*fechar)(void);
+} MenuCfg;
+enum { CHEAT_HEALTH = 1, CHEAT_AMMO = 2 };
+enum { CROSSHAIR_FOCUS, CROSSHAIR_CROSS, CROSSHAIR_DOT, CROSSHAIR_ORIGINAL, CROSSHAIR_OFF, CROSSHAIR_STYLES };
+enum { CROSSHAIR_COLORS = 6 };
+enum { MENU_SENS, MENU_INV, MENU_MOUSE, MENU_BESQ, MENU_BDIR, MENU_VOL, MENU_FPS, MENU_TELA, MENU_FS, MENU_FILTRO,
+       MENU_NITIDEZ, MENU_AA, MENU_VSYNC, MENU_THREADS, MENU_VU1, MENU_ENTREL, MENU_RENDER, MENU_MIRA, MENU_INTERP, MENU_OMBRO, MENU_SONS, MENU_CAMERA };
+int  imgui_inicia(void* hwnd);                    // depois do OpenGL pronto; 0 se não deu (usa o menu antigo)
+int  imgui_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long long lp);   // 1 = o menu usou a mensagem
+void imgui_desenha(MenuCfg* c);                   // desenha o menu por cima do jogo (no OpenGL atual)
+// sair do jogo: botão QUIT GAME nos menus do jogo (retângulo em pixels da janela) e a caixa de confirmação
+void imgui_botao_sair_ret(int W, int H, float r[4]);
+void imgui_botao_sair(int W, int H, int mx, int my);
+void imgui_pede_sair(int do_jogo);                // abre a caixa no próximo quadro do menu F1
+void ui_som(int tipo);                            // som da interface: 0 mover, 1 confirmar, 2 voltar
+// ---- the title's menus, drawn by the port (mods.c titulo_*: state of the game's title task) ----
+enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3 };   // g_titulo_cmd = (kind << 8) | entry (0xFF: the current one)
+extern volatile int g_titulo_estado, g_titulo_pronto, g_titulo_cursor, g_titulo_min, g_titulo_max, g_titulo_cmd;
+int titulo_nativo(void);                          // 1 while the port draws the title's menu (the game's text hidden)
+void imgui_titulo(int W, int H, float ix, float iy, float iw, float ih);   // over the game image (window pixels)
+// where the entries sit, in game-screen coordinates (640x480): the same spots as the game's text
+#define TITULO_MENU_X 320.0f
+#define TITULO_MENU_Y0 330.0f                     // LOAD GAME, then every TITULO_MENU_DY
+#define TITULO_MENU_DY 40.0f
+#define TITULO_DIF_Y 366.0f                       // EASY / NORMAL / HARD, centred on TITULO_DIF_X0 + i * TITULO_DIF_DX
+#define TITULO_DIF_X0 220.0f
+#define TITULO_DIF_DX 100.0f
+// the title's x scale on the picture: 1 on 4:3, less on a wider one (entries keep their 4:3 spacing around x 320)
+static inline float titulo_k(float iw, float ih) { const float k = ih * (4.0f / 3.0f) / iw; return k < 1.0f ? k : 1.0f; }
+// Load Games (mods.c carga_*): the list's state and the pointer's commands (same kinds as the title)
+extern volatile int g_carga_cursor, g_carga_prompt, g_carga_sim, g_carga_max, g_carga_slots, g_carga_cmd;
+int carga_nativa(void);
+int carga_ocupada(void);                          // Load Games checking the card / loading (the port's panel, a message)
+int titulo_saindo(void);
+int opt_saindo(void);
+int inv_saindo(void);
+int inv_visivel(void);
+int mv_visivel(void);                             // the detailed map / the reader on screen (or fading out)
+int fv_visivel(void);                            // the port's inventory on screen (updating, or fading out)
+int ui_transicao(void);                           // between two port screens: the pointer stays, clicks do nothing
+extern volatile int g_carga_viu_lista;
+extern volatile float g_gs_escuro;                // the game's own fade to black this frame (0..1, gs_gl.c)
+void imgui_carga(int W, int H, float ix, float iy, float iw, float ih);
+// layout (game-screen coordinates): slot i is the row y CARGA_Y0 + i * CARGA_DY .. + CARGA_DY over x CARGA_X0..CARGA_X1
+#define CARGA_X0 30.0f
+#define CARGA_X1 612.0f
+#define CARGA_Y0 76.0f
+#define CARGA_DY 30.0f
+#define CARGA_SIM_X 282.0f                        // YES and NO buttons: centres, y CARGA_BOTAO_Y, half sizes
+#define CARGA_NAO_X 358.0f
+#define CARGA_BOTAO_Y 404.0f
+#define CARGA_BOTAO_W 32.0f
+#define CARGA_BOTAO_H 12.0f
+static inline int carga_item_em(int prompt, float gx, float gy)
+{   // a slot (0..6) or YES (0x11) / NO (0x10) under the point; -1 none
+    if (prompt) {
+        if (gy >= CARGA_BOTAO_Y - CARGA_BOTAO_H && gy <= CARGA_BOTAO_Y + CARGA_BOTAO_H) {
+            if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 0x11;
+            if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 0x10;
+        }
+        return -1;
+    }
+    if (gx < CARGA_X0 || gx > CARGA_X1 || gy < CARGA_Y0 || gy >= CARGA_Y0 + 7 * CARGA_DY) return -1;
+    return (int)((gy - CARGA_Y0) / CARGA_DY);
+}
+// The memory card check at boot (mods.c cartao_*): "checking", then "no save data, start anyway?" with YES / NO
+extern volatile int g_cartao_fase, g_cartao_modo, g_cartao_sim, g_cartao_cmd;
+int cartao_nativo(void);
+void imgui_cartao(int W, int H, float ix, float iy, float iw, float ih);
+#define CARTAO_X0 130.0f                          // the box
+#define CARTAO_X1 510.0f
+#define CARTAO_Y0 166.0f
+#define CARTAO_Y1 334.0f
+#define CARTAO_BOTAO_Y 302.0f                     // YES / NO: centres CARGA_SIM_X / CARGA_NAO_X, half sizes CARGA_BOTAO_W / H
+static inline int cartao_em(float gx, float gy)
+{   // 1 YES, 0 NO under the point, -1 none
+    if (gy < CARTAO_BOTAO_Y - CARGA_BOTAO_H || gy > CARTAO_BOTAO_Y + CARGA_BOTAO_H) return -1;
+    if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 1;
+    if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 0;
+    return -1;
+}
+// OPTION (mods.c opt_*): entry ids in screen order, the chosen id, the three values; pointer commands
+enum { OPT_ESQ = 4, OPT_DIR = 5 };
+extern volatile int g_opt_ids[16], g_opt_n, g_opt_atual, g_opt_som, g_opt_vib, g_opt_leg, g_opt_cmd;
+extern volatile int g_opt_tela, g_opt_tipo, g_opt_tipo_max, g_opt_sub_foco;
+// ---- the inventory (STATUS, ITEM page; mods.c inv_*) ----
+enum { INV_SOBRE_MENU = 1, INV_MENU = 2, INV_SOBRE_COL = 3, INV_CELULA = 4, INV_RODA = 5, INV_VOLTA = 6, INV_PISO = 7, INV_ABRE = 8 };
+// MAP / FILE pages (mods.c inv_vista_gancho): the floor / file ring (selected = ring[0]); gs_gl.c records where the game
+// drew the floor labels (their text and frame are the game's art) so the port can light and click them
+extern volatile int g_inv_vsel, g_inv_vn, g_inv_vbase, g_inv_vtopo, g_inv_vanel[8], g_inv_vmapa;
+extern volatile int g_inv_pisos_n; extern volatile float g_inv_pisos_y[8];
+extern volatile int g_inv_foco, g_inv_pagina, g_inv_menu, g_inv_col, g_inv_anel[3][4], g_inv_n[3], g_inv_cmd;
+extern volatile int g_inv_mouse;   // (column << 8) | row under the pointer, -1 none (win_main.c -> menu_imgui.cpp)
+int inv_nativo(void);
+void imgui_inv(int W, int H, float ix, float iy, float iw, float ih);
+// the game's layout (640x480): Menu Select entries, and the three columns whose rows scroll under a fixed cursor
+#define INV_MENU_X0 30.0f
+#define INV_MENU_X1 107.0f
+#define INV_MENU_Y0 90.0f
+#define INV_MENU_DY 30.0f
+#define INV_LINHA_Y0 82.0f
+#define INV_LINHA_DY 76.0f
+#define INV_LINHA_H 81.0f
+#define INV_COL_Y1 324.0f
+static const float inv_col_x0[3] = { 117.0f, 251.0f, 340.0f }, inv_col_x1[3] = { 246.0f, 336.0f, 425.0f };
+// MAP / FILE: the viewer, its arrows, the open button and the floor column (game screen 640x480)
+#define INV_VISTA_X0 118.0f
+#define INV_VISTA_Y0 74.0f
+#define INV_VISTA_X1 604.0f
+#define INV_VISTA_Y1 330.0f
+#define INV_SETA_X 354.0f
+#define INV_SETA_CIMA_Y 86.0f
+#define INV_SETA_BAIXO_Y 308.0f
+#define INV_BOTAO_X0 128.0f
+#define INV_BOTAO_Y0 300.0f
+#define INV_BOTAO_X1 220.0f
+#define INV_BOTAO_Y1 320.0f
+#define INV_PISO_X0 540.0f
+#define INV_PISO_X1 598.0f
+enum { INV_V_CIMA = 0x200, INV_V_BAIXO = 0x201, INV_V_ABRE = 0x300 };
+static inline int inv_piso_id(int i, int n)
+{   // the i-th floor label from the top (the game draws them top = the top floor, one id down per row)
+    (void)n; return g_inv_vtopo - i;
+}
+static inline int inv_vista_em(float gx, float gy, int mapa)
+{   // 0x100 | floor id, INV_V_CIMA / INV_V_BAIXO (arrows), INV_V_ABRE (the button or the picture), or -1
+    if (mapa)
+    {
+        const int n = g_inv_pisos_n;
+        for (int i = 0; i < n && i < 8; i++)
+            if (gx >= INV_PISO_X0 && gx <= INV_PISO_X1 && gy >= g_inv_pisos_y[i] - 4 && gy < g_inv_pisos_y[i] + 21) return 0x100 | (inv_piso_id(i, n) & 0xFF);
+    }
+    if (fabsf(gx - INV_SETA_X) <= 18 && fabsf(gy - INV_SETA_CIMA_Y) <= 11) return INV_V_CIMA;
+    if (fabsf(gx - INV_SETA_X) <= 18 && fabsf(gy - INV_SETA_BAIXO_Y) <= 11) return INV_V_BAIXO;
+    if (gx >= INV_BOTAO_X0 && gx <= INV_BOTAO_X1 && gy >= INV_BOTAO_Y0 && gy <= INV_BOTAO_Y1) return INV_V_ABRE;
+    if (gx >= 150 && gx <= (mapa ? 530 : 560) && gy >= 104 && gy <= 290) return INV_V_ABRE;
+    return -1;
+}
+// ---- the detailed floor map and the file reader (mods.c mv_* / fv_*) ----
+enum { MV_VOLTA = 1, FV_PROX = 1, FV_ANT = 2, FV_VOLTA = 3 };
+extern volatile int g_mv_x, g_mv_y, g_mv_x0, g_mv_x1, g_mv_y0, g_mv_y1, g_mv_dx, g_mv_dy, g_mv_cmd, g_mv_gx, g_mv_gy;
+extern volatile int g_fv_pag, g_fv_max, g_fv_cmd;
+extern volatile int g_vista_mouse;   // what the pointer is over on those screens (VISTA_*), -1 none
+int mv_nativo(void);
+int fv_nativo(void);
+void imgui_vista(int W, int H, float ix, float iy, float iw, float ih);
+// the map's window (game screen 640x480; the game's own frame had its hole here), the side arrows, BACK
+#define MV_X0 108.0f
+#define MV_Y0 40.0f
+#define MV_X1 528.0f
+#define MV_Y1 440.0f
+#define MV_PASSO 96
+enum { VISTA_ESQ = 1, VISTA_DIR = 2, VISTA_CIMA = 3, VISTA_BAIXO = 4, VISTA_VOLTA = 5, VISTA_AREA = 6 };
+static inline int mv_pode(int dir)
+{   // can the map still move that way (the corner's range: x [x0, x1], y [y0, y1]; the content moves with the corner)
+    if (dir == VISTA_ESQ) return g_mv_x < g_mv_x1;      // see more on the left: the corner goes right
+    if (dir == VISTA_DIR) return g_mv_x > g_mv_x0;
+    if (dir == VISTA_CIMA) return g_mv_y < g_mv_y1;
+    if (dir == VISTA_BAIXO) return g_mv_y > g_mv_y0;
+    return 0;
+}
+static inline void vista_seta_pos(int mapa, int dir, float* x, float* y)
+{
+    const float x0 = mapa ? MV_X0 - 34 : 40, x1 = mapa ? MV_X1 + 34 : 600, ym = mapa ? (MV_Y0 + MV_Y1) * 0.5f : 245;
+    *x = dir == VISTA_ESQ ? x0 : dir == VISTA_DIR ? x1 : (MV_X0 + MV_X1) * 0.5f;
+    *y = dir == VISTA_CIMA ? MV_Y0 - 18 : dir == VISTA_BAIXO ? MV_Y1 + 18 : ym;
+}
+static inline int vista_em(float gx, float gy, int mapa)
+{   // VISTA_* under the pointer on the map / reader screen
+    if (gx >= 556 && gx <= 628 && gy >= 8 && gy <= 30) return VISTA_VOLTA;
+    for (int d = VISTA_ESQ; d <= (mapa ? VISTA_BAIXO : VISTA_DIR); d++)
+    {
+        float x, y; vista_seta_pos(mapa, d, &x, &y);
+        if (fabsf(gx - x) <= 18 && fabsf(gy - y) <= 18) return d;
+    }
+    if (mapa ? (gx >= MV_X0 && gx <= MV_X1 && gy >= MV_Y0 && gy <= MV_Y1) : (gx >= 70 && gx <= 570 && gy >= 40 && gy <= 440)) return VISTA_AREA;
+    return -1;
+}
+static inline int inv_item_em(float gx, float gy)
+{   // (0 << 8) | Menu Select entry, (column 1..3 << 8) | row 0..2, or -1
+    if (gx >= INV_MENU_X0 && gx <= INV_MENU_X1 && gy >= INV_MENU_Y0 && gy < INV_MENU_Y0 + 5 * INV_MENU_DY)
+        return (int)((gy - INV_MENU_Y0) / INV_MENU_DY);
+    for (int c = 0; c < 3; c++)
+        if (gx >= inv_col_x0[c] && gx <= inv_col_x1[c] && gy >= INV_LINHA_Y0 && gy < INV_COL_Y1)
+        {
+            const int r = (int)((gy - INV_LINHA_Y0) / INV_LINHA_DY);
+            if (r >= 0 && r < 3) return (c + 1) << 8 | r;
+        }
+    return -1;
+}
+// GUNCON 2 / CONTROLLER: the button type between two arrows (centres x OPT_TIPO_X -+ OPT_TIPO_DX, y OPT_TIPO_Y) and the
+// BACK button (centre OPT_VOLTA_X/Y, half sizes OPT_VOLTA_W/H)
+#define OPT_TIPO_Y 410.0f
+#define OPT_TIPO_X 320.0f
+#define OPT_TIPO_DX 74.0f
+#define OPT_VOLTA_X 320.0f
+#define OPT_VOLTA_Y 448.0f
+#define OPT_VOLTA_W 44.0f
+#define OPT_VOLTA_H 11.0f
+static inline int opt_sub_em(float gx, float gy)
+{   // -1 left arrow, 1 right arrow, 2 BACK, 0 nothing
+    if (gy >= OPT_TIPO_Y - 14 && gy <= OPT_TIPO_Y + 14) {
+        if (gx >= OPT_TIPO_X - OPT_TIPO_DX - 22 && gx <= OPT_TIPO_X - OPT_TIPO_DX + 22) return -1;
+        if (gx >= OPT_TIPO_X + OPT_TIPO_DX - 22 && gx <= OPT_TIPO_X + OPT_TIPO_DX + 22) return 1;
+    }
+    if (gx >= OPT_VOLTA_X - OPT_VOLTA_W && gx <= OPT_VOLTA_X + OPT_VOLTA_W && gy >= OPT_VOLTA_Y - OPT_VOLTA_H && gy <= OPT_VOLTA_Y + OPT_VOLTA_H) return 2;
+    return 0;
+}
+int opt_nativa(void);
+void imgui_opt(int W, int H, float ix, float iy, float iw, float ih);
+#define OPT_Y0 96.0f                              // entry i of the list: centre y OPT_Y0 + i * OPT_DY (EXIT: OPT_SAIR_Y)
+#define OPT_DY 30.0f
+#define OPT_SAIR_Y 384.0f
+#define OPT_X0 150.0f                             // the rows span x OPT_X0..OPT_X1; the value arrows sit at their right end
+#define OPT_X1 490.0f
+#define OPT_SETA_W 34.0f
+// (EXIT at the bottom; RESTART, in play only, just above it: the two that leave the screen sit apart from the settings)
+static inline float opt_linha_y(int i, int id) { return id == 13 ? OPT_SAIR_Y : id == 12 ? OPT_SAIR_Y - OPT_DY : OPT_Y0 + i * OPT_DY; }
+// RESTART's question (OPTION screen 6, in play): a box over the list, YES / NO side by side
+extern volatile int g_opt_perg;                   // 0 YES / 1 NO chosen
+#define OPT_PERG_X0 150.0f
+#define OPT_PERG_X1 490.0f
+#define OPT_PERG_Y0 176.0f
+#define OPT_PERG_Y1 300.0f
+#define OPT_PERG_BOTAO_Y 270.0f
+static inline int opt_perg_em(float gx, float gy)
+{   // 0 YES, 1 NO under the point, -1 none
+    if (gy < OPT_PERG_BOTAO_Y - CARGA_BOTAO_H || gy > OPT_PERG_BOTAO_Y + CARGA_BOTAO_H) return -1;
+    if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 0;
+    if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 1;
+    return -1;
+}
+static inline int opt_item_em(float gx, float gy, int* parte)
+{   // the id of the entry under the point (-1 none); *parte: -1 the left arrow, 1 the right one, 0 elsewhere
+    if (parte) *parte = 0;
+    if (gx < OPT_X0 || gx > OPT_X1) return -1;
+    for (int i = 0; i < g_opt_n && i < 16; i++) {
+        const int id = g_opt_ids[i]; const float y = opt_linha_y(i, id);
+        if (gy >= y - OPT_DY * 0.5f && gy < y + OPT_DY * 0.5f) {
+            if (parte && (id == 6 || id == 8 || id == 9)) {
+                if (gx >= OPT_X1 - OPT_SETA_W) *parte = 1;
+                else if (gx >= OPT_X1 - 150.0f && gx < OPT_X1 - 150.0f + OPT_SETA_W) *parte = -1;
+            }
+            return id;
+        }
+    }
+    return -1;
+}
+static inline int titulo_item_em(int estado, float gx, float gy)
+{
+    if (estado == 20) {
+        for (int i = 0; i < 3; i++) { const float y = TITULO_MENU_Y0 + i * TITULO_MENU_DY;
+            if (gy >= y - TITULO_MENU_DY * 0.5f && gy < y + TITULO_MENU_DY * 0.5f && gx >= TITULO_MENU_X - 110 && gx <= TITULO_MENU_X + 110) return i; }
+    } else if (estado == 22) {
+        for (int i = 0; i < 3; i++) { const float x = TITULO_DIF_X0 + i * TITULO_DIF_DX;
+            if (gx >= x - TITULO_DIF_DX * 0.5f && gx < x + TITULO_DIF_DX * 0.5f && gy >= TITULO_DIF_Y - 24 && gy <= TITULO_DIF_Y + 24) return i; }
+    }
+    return -1;
+}
+#ifdef __cplusplus
+}
+#endif
