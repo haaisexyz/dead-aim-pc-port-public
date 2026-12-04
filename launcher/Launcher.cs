@@ -6,6 +6,7 @@
 //
 // Build (no extra dependencies, uses the C# compiler that ships with Windows):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize
+//     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
 //     /win32icon:launcher\app.ico /out:"Resident Evil Dead Aim.exe" launcher\Launcher.cs
 //   (or run launcher\build.cmd)
 //
@@ -28,8 +29,10 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml;
 
 static class Program
 {
@@ -45,10 +48,109 @@ static class Program
             return why == null ? 0 : 1;
         }
         try { SetProcessDPIAware(); } catch { }
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         Application.Run(new LauncherForm());
         return 0;
+    }
+}
+
+sealed class ReleaseUpdate
+{
+    const string Releases = "https://github.com/haaisexyz/dead-aim-pc-port-public/releases";
+    const string TagUrl = Releases + "/tag/";
+    static readonly Regex TagPattern = new Regex(
+        @"\Av?([0-9]+\.[0-9]+\.[0-9]+)(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    readonly System.Version number;
+    readonly int stage, revision;
+    readonly string tag;
+
+    public string Label { get { return tag.TrimStart('v', 'V'); } }
+    public string Url { get { return TagUrl + Uri.EscapeDataString(tag); } }
+
+    ReleaseUpdate(System.Version number, int stage, int revision, string tag)
+    {
+        this.number = number;
+        this.stage = stage;
+        this.revision = revision;
+        this.tag = tag;
+    }
+
+    static ReleaseUpdate Parse(string tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return null;
+        var match = TagPattern.Match(tag);
+        System.Version number;
+        int revision = 0;
+        if (!match.Success || !System.Version.TryParse(match.Groups[1].Value, out number) ||
+            (match.Groups[3].Success && !int.TryParse(match.Groups[3].Value, out revision)))
+            return null;
+
+        int stage = 3;
+        switch (match.Groups[2].Value.ToLowerInvariant())
+        {
+            case "alpha": stage = 0; break;
+            case "beta": stage = 1; break;
+            case "rc": stage = 2; break;
+        }
+        return new ReleaseUpdate(number, stage, revision, tag);
+    }
+
+    bool IsNewerThan(ReleaseUpdate other)
+    {
+        int result = number.CompareTo(other.number);
+        if (result != 0) return result > 0;
+        if (stage != other.stage) return stage > other.stage;
+        return revision > other.revision;
+    }
+
+    internal static ReleaseUpdate FindNewer(string installedVersion, Stream feed)
+    {
+        // The launcher calls the existing display/stamp format "alpha 0.0.19".
+        int space = installedVersion.IndexOf(' ');
+        string installedTag = space < 0 ? installedVersion :
+            installedVersion.Substring(space + 1) + "-" + installedVersion.Substring(0, space);
+        var current = Parse(installedTag);
+        if (current == null) return null;
+
+        var document = new XmlDocument { XmlResolver = null };
+        var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 2 * 1024 * 1024 };
+        using (var reader = XmlReader.Create(feed, settings)) document.Load(reader);
+        var namespaces = new XmlNamespaceManager(document.NameTable);
+        namespaces.AddNamespace("atom", "http://www.w3.org/2005/Atom");
+
+        var newest = current;
+        foreach (XmlElement link in document.SelectNodes("/atom:feed/atom:entry/atom:link[@rel='alternate']", namespaces))
+        {
+            string url = link.GetAttribute("href");
+            if (!url.StartsWith(TagUrl, StringComparison.Ordinal)) continue;
+            var candidate = Parse(Uri.UnescapeDataString(url.Substring(TagUrl.Length)));
+            if (candidate != null && candidate.IsNewerThan(newest)) newest = candidate;
+        }
+        return newest == current ? null : newest;
+    }
+
+    internal static ReleaseUpdate Check(string installedVersion)
+    {
+        try
+        {
+            // The public releases feed includes published prereleases and needs no GitHub token.
+            var request = (HttpWebRequest)WebRequest.Create(Releases + ".atom");
+            request.UserAgent = "dead-aim-pc-port-launcher";
+            request.Accept = "application/atom+xml";
+            request.AllowAutoRedirect = false;
+            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            request.Timeout = request.ReadWriteTimeout = 5000;
+            using (var response = request.GetResponse())
+            using (var feed = response.GetResponseStream())
+                return FindNewer(installedVersion, feed);
+        }
+        catch (WebException) { return null; }
+        catch (IOException) { return null; }
+        catch (XmlException) { return null; }
     }
 }
 
@@ -205,6 +307,7 @@ class LauncherForm : Form
 
     readonly string root;
     string iso, problem, volume = "";
+    volatile ReleaseUpdate update;
 
     // building the game on this computer (first start, and quick re-optimization after playing)
     volatile bool preparing; volatile int prepPct; volatile string prepStep = "", prepNote = "";
@@ -269,6 +372,12 @@ class LauncherForm : Form
         tick.Interval = 33;
         tick.Tick += delegate { Invalidate(); };
         tick.Start();
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        ThreadPool.QueueUserWorkItem(delegate { update = ReleaseUpdate.Check(Version); });
     }
 
     static string PickFont(params string[] names)
@@ -408,7 +517,6 @@ class LauncherForm : Form
                 prepNote = "Optimizing for the areas you have visited (about a minute).";
             else
                 prepNote = "Building the game from your own disc (a few minutes).";
-            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
             // free space: the compiler needs ~1.1 GB while it is being unpacked, the build ~0.4 GB
             CheckSpace(Tools, (needCc ? 1200L : 0) + (needPy ? 60L : 0));
             CheckSpace(root, 450);
@@ -655,8 +763,24 @@ class LauncherForm : Form
             case "dx12": dx12Output = true; Save(); break;
             case "dx11": dx12Output = false; Save(); break;
             case "outputsharp": outputSharpen = !outputSharpen; Save(); break;
+            case "update": OpenUpdate(); break;
         }
     }
+
+    void OpenUpdate()
+    {
+        var available = update;
+        if (available == null) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(available.Url) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            MessageBox.Show(this, available.Url, "Could not open the update page", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
     void MainAction()
     {
         if (checking || preparing) return;
@@ -1081,6 +1205,20 @@ class LauncherForm : Form
             using (var b = new SolidBrush(Pale)) g.DrawString("haaisexyz", f, b, TX + TW - sz.Width, H - 52);
             var vz = g.MeasureString(Version, f);
             using (var b = new SolidBrush(Dim)) g.DrawString(Version, f, b, TX + TW - vz.Width, H - 32);
+        }
+
+        var available = update;
+        if (available != null)
+        {
+            using (var f = F(Label, 14f, FontStyle.Underline))
+            using (var b = new SolidBrush(hover == "update" ? Color.White : Color.FromArgb(165, 213, 248)))
+            {
+                string text = "Update available: " + available.Label + "  •  Download on GitHub";
+                float y = H - 33;
+                var size = g.MeasureString(text, f);
+                hit["update"] = new RectangleF(TX, y - 2, size.Width, size.Height + 4);
+                g.DrawString(text, f, b, TX, y);
+            }
         }
     }
 
