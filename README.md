@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.0.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.1-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.0.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.2-alpha)**
 
-> **⚠️ ALPHA 1.0.1 — EXPECT BUGS**
+> **⚠️ ALPHA 1.0.2 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.0.1 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.0.2 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -14,9 +14,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.0.1
+### Installing Alpha 1.0.2
 
-1. Download [**DeadAimPort-alpha-1.0.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.1-alpha/DeadAimPort-alpha-1.0.1.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.0.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.2-alpha/DeadAimPort-alpha-1.0.2.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -47,7 +47,7 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - Borderless 16:9 display, Direct3D 12 or Direct3D 11 presentation, FSR 1.0, and NVIDIA Image Scaling.
 - Local preparation of vector-unit programs during the first build.
 
-Full campaign testing is still in progress. GunCon 2 and frame interpolation above 60 FPS are outside the scope of this alpha. If preparation fails, check `.build\build.log`. For in-game issues, check `logs\rda_jogo.log`.
+Full campaign testing is still in progress. GunCon 2 support is experimental: set `lightgun=1` in `config/rda.ini` for devices that move the Windows pointer (left click is the trigger, right click A, middle click B, side button C). Frame interpolation above 60 FPS is outside the scope of this alpha. If preparation fails, check `.build\build.log`. For in-game issues, check `logs\rda_jogo.log`.
 
 ### Source and credits
 
@@ -61,9 +61,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.0.1
+### Instalação da Alpha 1.0.2
 
-1. Baixe [**DeadAimPort-alpha-1.0.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.1-alpha/DeadAimPort-alpha-1.0.1.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.0.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.2-alpha/DeadAimPort-alpha-1.0.2.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -94,7 +94,7 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Tela cheia sem bordas em 16:9, apresentação por Direct3D 12 ou Direct3D 11, FSR 1.0 e NVIDIA Image Scaling.
 - Preparação local dos programas das unidades vetoriais na primeira compilação.
 
-A campanha completa ainda está em teste. GunCon 2 e interpolação acima de 60 FPS estão fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
+A campanha completa ainda está em teste. O suporte à GunCon 2 é experimental: adicione `lightgun=1` ao `config/rda.ini` para dispositivos que movem o ponteiro do Windows (clique esquerdo é o gatilho, direito é A, central é B e lateral é C). A interpolação acima de 60 FPS está fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
 
 ### Código-fonte e créditos
 

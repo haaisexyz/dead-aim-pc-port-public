@@ -489,7 +489,7 @@ def main():
                 body.append('    EE_TRACE(0x%08X);' % a)
                 body += ['    ' + l for l in lines]
             else:
-                body.append('    EE_TRACE(0x%08X); ABI_ENTER(0x%08X);' % (a, a))
+                body.append('    EE_TRACE(0x%08X); NATIVO_GANCHO(0x%08X); ABI_ENTER(0x%08X);' % (a, a, a))
                 if a == 0x00238388:  # SLUS-20669 shot consumption, preserves the success return
                     body.append('    if (mod_keep_ammo(c)) { ABI_EXIT; return; }')
                 if a == 0x001528A4:

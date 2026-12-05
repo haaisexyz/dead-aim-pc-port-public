@@ -3,6 +3,7 @@
 // e mostra cada quadro do GS na janela, escalado. Port nativo do Dead Aim por haaisexyz.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <xinput.h>
 #include <commdlg.h>
 #include <GL/gl.h>
 #include <stdio.h>
@@ -61,9 +62,9 @@ extern volatile int gsgl_cfg_escala, gsgl_cfg_aa, gsgl_cfg_dith, gsgl_cfg_brilho
 extern volatile int gsgl_cfg_wide;
 static int g_ri, g_raa = 2, g_rdith, g_rbri, g_rcon = 100, g_rgam = 10, g_texturas_hd = 1;   // as mesmas opções, no menu/config
 static int g_aim_laser;
-static int g_progressivo;
 static void gsgl_opcoes(void) { gsgl_cfg_escala = g_ri; gsgl_cfg_aa = g_raa; gsgl_cfg_dith = g_rdith; gsgl_cfg_brilho = g_rbri; gsgl_cfg_contraste = g_rcon; gsgl_cfg_gama = g_rgam; }
 volatile int g_ws_atual = -1;   // proporção escolhida (lida pela thread do jogo: projeção 3D, mods.c)
+int g_progressivo = 1;   // ee_rt.c: full-height progressive display buffer (config progressivo=, env RDA_PROGRESSIVO)
 static int g_ws = 1, g_fs = 2, g_escala = 4, g_nitidez = 25, g_aa = 1, g_vsync = 1, g_volume = 100, g_threads_cfg, g_vu1par_cfg = -1, g_entrelacado;
 // Sharpening strength the filters really use: half of the bar's value. At the old full strength (NIS/FSR at
 // their maximum) every edge of the HD-pack textures got a dark/bright halo and surfaces looked painted.
@@ -211,10 +212,64 @@ static void present(void)
 }
 
 // ------------------------------------------------------------------ entrada (teclado + XInput) -> botões do PS2
-typedef struct { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY; } XPAD;
-typedef struct { DWORD dwPacketNumber; XPAD Gamepad; } XSTATE;
-typedef DWORD(WINAPI* XGetState)(DWORD, XSTATE*);
+typedef DWORD (WINAPI *XGetState)(DWORD, XINPUT_STATE*);
 static XGetState g_xget;
+static DWORD g_xslot = XUSER_MAX_COUNT;
+static int g_pad_needs_release;
+static ULONGLONG g_xretry;
+
+static HMODULE carrega_xinput(void)
+{
+    static const char* const dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
+    for (unsigned i = 0; i < sizeof dlls / sizeof dlls[0]; ++i)
+    {
+        HMODULE dll = LoadLibraryExA(dlls[i], NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!dll) continue;
+        g_xget = (XGetState)GetProcAddress(dll, "XInputGetState");
+        if (g_xget) return dll;
+        FreeLibrary(dll);
+    }
+    return NULL;
+}
+
+// Gameplay and ImGui use the same controller on the window thread. Keep its slot while connected.
+BOOL rda_xinput_state(XINPUT_STATE* state)
+{
+    static XINPUT_STATE cached;
+    static ULONGLONG sampled_at = (ULONGLONG)-1;
+    if (!g_xget || !g_wnd || IsIconic(g_wnd) || GetForegroundWindow() != g_wnd) return FALSE;
+
+    const ULONGLONG now = GetTickCount64();
+    if (sampled_at != now)
+    {
+        sampled_at = now;
+        if (g_xslot < XUSER_MAX_COUNT && g_xget(g_xslot, &cached) != ERROR_SUCCESS)
+        {
+            g_xslot = XUSER_MAX_COUNT;
+            g_xretry = now + 250;
+        }
+        if (g_xslot == XUSER_MAX_COUNT && now >= g_xretry)
+        {
+            for (DWORD slot = 0; slot < XUSER_MAX_COUNT; ++slot)
+            {
+                if (g_xget(slot, &cached) != ERROR_SUCCESS) continue;
+                g_xslot = slot;
+                break;
+            }
+            g_xretry = now + 250;
+        }
+    }
+    if (g_xslot == XUSER_MAX_COUNT) return FALSE;
+    *state = cached;
+    return TRUE;
+}
+
+static int pad_axis(int value, int deadzone)
+{
+    if (value > deadzone) return 128 + (value - deadzone) * 127 / (32767 - deadzone);
+    if (value < -deadzone) return 128 + (value + deadzone) * 128 / (32768 - deadzone);
+    return 128;
+}
 
 enum { B_SELECT = 0x0001, B_L3 = 0x0002, B_R3 = 0x0004, B_START = 0x0008, B_UP = 0x0010, B_RIGHT = 0x0020, B_DOWN = 0x0040, B_LEFT = 0x0080,
        B_L2 = 0x0100, B_R2 = 0x0200, B_L1 = 0x0400, B_R1 = 0x0800, B_TRI = 0x1000, B_CIR = 0x2000, B_CROSS = 0x4000, B_SQR = 0x8000 };
@@ -232,6 +287,8 @@ static int g_mouse_on = 1, g_mouse_preso, g_mouse_inv;
 static volatile int g_img_x, g_img_y, g_img_w, g_img_h;   // where the game image is in the window (mouse in the game's menus)
 static float g_mouse_sens = 1.0f;
 static int g_menu_cursor;   // pointer shown in a game menu
+extern int g_lightgun;
+void lightgun_pointer(int x, int y, int width, int height, unsigned buttons, int active);
 // The port draws one pointer of its own (F1 and the game's menus); the Windows cursor stays hidden over the
 // window while it is shown (SetCursor(NULL) alone let the system cursor show on top of it on some PCs).
 static int ponteiro_proprio(void) { return g_menu || g_menu_cursor; }
@@ -266,7 +323,7 @@ static void cursor_garante(void)
 }
 static void prende_mouse(int on)
 {
-    if (!g_mouse_on || !g_wnd) on = 0;
+    if (!g_mouse_on || g_lightgun || !g_wnd) on = 0;
     if (on == g_mouse_preso) return;
     g_mouse_preso = on;
     if (on)
@@ -385,6 +442,7 @@ static int em_menu_firme(void)
 // differently from its column or row) is the one under the pointer, then presses X.
 typedef struct { float x0, y0, x1, y1; uint32_t key, cor; } GsMenuItem;   // cor: 0xAABBGGRR on screen, alpha 128 = opaque (gs_gl.c)
 extern GsMenuItem g_gs_menu_itens[2][96]; extern volatile int g_gs_menu_n[2], g_gs_menu_pub; extern volatile unsigned g_gs_menu_seq;
+extern int g_progressivo;
 static volatile int g_menu_mouse_moveu;
 static volatile unsigned g_mb_esq_toques, g_mb_dir_toques;   // left presses (a quick click can start and end between two reads)
 static int menu_itens(GsMenuItem* out)
@@ -527,14 +585,14 @@ static int menu_mouse(uint32_t* b)
         if (g_menu_cursor && sem_alvo > 60 && getenv("RDA_CLIQUE") == NULL && getenv("RDA_PONTEIRO") == NULL)
         {   g_menu_cursor = 0; if (GetForegroundWindow() == g_wnd) prende_mouse(1); InvalidateRect(g_wnd, 0, FALSE); }
     }
-    if (g_menu_mouse_moveu)
+    if (g_menu_mouse_moveu || (g_lightgun && !g_menu_cursor && menu_tem_alvo()))
     {
         g_menu_mouse_moveu = 0;
         if (!g_menu_cursor || g_mouse_preso)
         {   // the pointer shows up in the middle of the picture (the hidden cursor sat wherever play left it, often an edge)
             const int novo = !g_menu_cursor;
             g_menu_cursor = 1; prende_mouse(0);
-            if (novo && g_img_w > 0) { POINT c = { g_img_x + g_img_w / 2, g_img_y + g_img_h / 2 }; ClientToScreen(g_wnd, &c); SetCursorPos(c.x, c.y); }
+            if (novo && !g_lightgun && g_img_w > 0) { POINT c = { g_img_x + g_img_w / 2, g_img_y + g_img_h / 2 }; ClientToScreen(g_wnd, &c); SetCursorPos(c.x, c.y); }
         }
     }
     { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL; if (teste) g_menu_cursor = 1; }
@@ -839,11 +897,28 @@ static void mouse_relativo(LONG dx, LONG dy)
     InterlockedExchangeAdd(&g_mdy,dy);
 }
 
+static void poll_lightgun(int ativo)
+{
+    static unsigned blocked_buttons;
+    unsigned buttons = (g_mb_esq ? 0x20u : 0) | (g_mb_dir ? 0x800u : 0)
+                     | (g_mb_meio ? 0x400u : 0) | (g_mb_lado ? 0x200u : 0);
+    if (!ativo) blocked_buttons = buttons;
+    blocked_buttons &= buttons;
+    buttons &= ~blocked_buttons;
+    POINT pt;
+    if (ativo && GetCursorPos(&pt) && ScreenToClient(g_wnd, &pt))
+    {
+        lightgun_pointer(pt.x - g_img_x, pt.y - g_img_y, g_img_w, g_img_h, buttons, 1);
+        return;
+    }
+    lightgun_pointer(0, 0, 0, 0, 0, 0);
+}
+
 static void poll_input(void)
 {
     uint32_t b = 0;   // botões do PS2: só controle e menus
     int lx = 128, ly = 128, rx = 128, ry = 128;
-    int ativo = GetForegroundWindow() == g_wnd && !g_menu && GetTickCount() - g_menu_fechou > 300;
+    int ativo = GetForegroundWindow() == g_wnd && !IsIconic(g_wnd) && !g_menu && GetTickCount() - g_menu_fechou > 300;
     { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL; if (teste) ativo = !g_menu; }
     static int jogo_ant = -1; static uint8_t trava[256];   // tecla presa na troca jogo<->menu: espera soltar
     // in play -> menu only once the game has given the player no command for a quarter of a second; back to
@@ -858,6 +933,7 @@ static void poll_input(void)
         extern unsigned long g_vsync_count;
         fprintf(stderr, "[entrada] vsync %lu: %s\n", g_vsync_count, jogo ? "jogo (teclas como ações)" : "menu (teclas navegam)");
     }
+    if (g_lightgun) poll_lightgun(ativo && jogo && !g_mouse_trava);
     #define TECLA(vk) (ativo && !trava[(vk) & 255] && (GetAsyncKeyState(vk) & 0x8000))
     for (int vk = 1; vk < 256; vk++) if (trava[vk] && !(GetAsyncKeyState(vk) & 0x8000)) trava[vk] = 0;
 
@@ -872,11 +948,11 @@ static void poll_input(void)
         {
             int vk = g_tecla_vk[i], a = g_acao_launcher[i];
             if (a < 0 || !vk) continue;
-            if (vk >= 0x100 ? vk_seguro(vk) : TECLA(vk)) acoes |= 1u << a;
+            if (vk >= 0x100 ? (!g_lightgun && vk_seguro(vk)) : TECLA(vk)) acoes |= 1u << a;
         }
         {   // botão do meio: recarregar, se nenhuma ação do launcher usa ele
             int usado = 0; for (int i = 1; i < 11; i++) if (g_tecla_vk[i] == VK_MOUSE_MEIO) usado = 1;
-            if (!usado && g_mb_meio) acoes |= 1u << PC_RECARREGAR;
+            if (!g_lightgun && !usado && g_mb_meio) acoes |= 1u << PC_RECARREGAR;
         }
         extern int g_mouse_separado;
         if (!g_mouse_separado && (acoes >> PC_MIRAR & 1)) acoes = (acoes & ~(1u << PC_MIRAR)) | 1u << PC_ATIRAR;   // um botão só: saca e atira (como o R1)
@@ -1045,24 +1121,54 @@ static void poll_input(void)
         }
     }
 
-    // ---- 3. controle (XInput) ----
-    if (g_xget)
+    // Keep the game's native timing for the physical controller. The queue below stretches PC menu clicks.
+    uint32_t pad = 0;
+    XINPUT_STATE st;
+    static DWORD pad_slot = XUSER_MAX_COUNT;
+    static uint32_t blocked_buttons;
+    static int block_left, block_right;
+    if (rda_xinput_state(&st))
     {
-        XSTATE st;
-        if (g_xget(0, &st) == 0)
+        const XINPUT_GAMEPAD* gp = &st.Gamepad;
+        const WORD w = gp->wButtons;
+        if (w & XINPUT_GAMEPAD_DPAD_UP) pad |= B_UP;
+        if (w & XINPUT_GAMEPAD_DPAD_DOWN) pad |= B_DOWN;
+        if (w & XINPUT_GAMEPAD_DPAD_LEFT) pad |= B_LEFT;
+        if (w & XINPUT_GAMEPAD_DPAD_RIGHT) pad |= B_RIGHT;
+        if (w & XINPUT_GAMEPAD_START) pad |= B_START;
+        if (w & XINPUT_GAMEPAD_BACK) pad |= B_SELECT;
+        if (w & XINPUT_GAMEPAD_LEFT_THUMB) pad |= B_L3;
+        if (w & XINPUT_GAMEPAD_RIGHT_THUMB) pad |= B_R3;
+        if (w & XINPUT_GAMEPAD_LEFT_SHOULDER) pad |= B_L1;
+        if (w & XINPUT_GAMEPAD_RIGHT_SHOULDER) pad |= B_R1;
+        if (w & XINPUT_GAMEPAD_A) pad |= B_CROSS;
+        if (w & XINPUT_GAMEPAD_B) pad |= B_CIR;
+        if (w & XINPUT_GAMEPAD_X) pad |= B_SQR;
+        if (w & XINPUT_GAMEPAD_Y) pad |= B_TRI;
+        if (gp->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) pad |= B_L2;
+        if (gp->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) pad |= B_R2;
+
+        lx = pad_axis(gp->sThumbLX, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
+        ly = pad_axis(-1 - gp->sThumbLY, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE);
+        rx = pad_axis(gp->sThumbRX, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+        ry = pad_axis(-1 - gp->sThumbRY, XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE);
+        if (!ativo || g_pad_needs_release || pad_slot != g_xslot)
         {
-            WORD w = st.Gamepad.wButtons;
-            if (w & 0x0001) b |= B_UP; if (w & 0x0002) b |= B_DOWN; if (w & 0x0004) b |= B_LEFT; if (w & 0x0008) b |= B_RIGHT;
-            if (w & 0x0010) b |= B_START; if (w & 0x0020) b |= B_SELECT; if (w & 0x0040) b |= B_L3; if (w & 0x0080) b |= B_R3;
-            if (w & 0x0100) b |= B_L1; if (w & 0x0200) b |= B_R1; if (w & 0x1000) b |= B_CROSS; if (w & 0x2000) b |= B_CIR;
-            if (w & 0x4000) b |= B_SQR; if (w & 0x8000) b |= B_TRI;
-            if (st.Gamepad.bLeftTrigger > 60) b |= B_L2; if (st.Gamepad.bRightTrigger > 60) b |= B_R2;
-            const int zm = 7849;   // zona morta padrão do XInput (analógico esquerdo)
-            if (abs(st.Gamepad.sThumbLX) > zm || abs(st.Gamepad.sThumbLY) > zm) { lx = 128 + st.Gamepad.sThumbLX / 256; ly = 127 - st.Gamepad.sThumbLY / 256; }
-            if (abs(st.Gamepad.sThumbRX) > 8689 || abs(st.Gamepad.sThumbRY) > 8689) { rx = 128 + st.Gamepad.sThumbRX / 256; ry = 127 - st.Gamepad.sThumbRY / 256; }
+            blocked_buttons = pad;
+            block_left = lx != 128 || ly != 128;
+            block_right = rx != 128 || ry != 128;
         }
+        g_pad_needs_release = 0;
+        pad_slot = ativo ? g_xslot : XUSER_MAX_COUNT;
+        blocked_buttons &= pad;
+        pad &= ~blocked_buttons;
+        if (lx == 128 && ly == 128) block_left = 0;
+        if (rx == 128 && ry == 128) block_right = 0;
+        if (block_left) lx = ly = 128;
+        if (block_right) rx = ry = 128;
     }
-    // botões do PS2 (controle e menus): cada toque vira um aperto que o jogo enxerga: mínimo de 100 ms
+    else pad_slot = XUSER_MAX_COUNT;
+    // Botões virtuais de teclado/mouse nos menus: cada toque vira um aperto que o jogo enxerga: mínimo de 100 ms
     // apertado e 60 ms solto (e 2 quadros do jogo em cada fase); toques rápidos ficam numa fila
     extern volatile unsigned long g_flip_count;
     static uint32_t prev; static int queued[32]; static DWORD until[32]; static int phase[32]; static unsigned long fstart[32];   // fase: 0 solto, 1 apertado (mínimo), 2 solto (mínimo)
@@ -1073,6 +1179,7 @@ static void poll_input(void)
     uint32_t out = 0;
     for (int k = 0; k < 16; k++)
     {
+        if (!ativo) { queued[k] = phase[k] = 0; continue; }
         uint32_t bit = 1u << k;
         if ((b & bit) && !(prev & bit)) queued[k]++;   // toque novo
         if (phase[k] == 0 && queued[k]) { queued[k]--; phase[k] = 1; until[k] = now + 100; fstart[k] = fl; }
@@ -1082,6 +1189,7 @@ static void poll_input(void)
         if (queued[k] > 8) queued[k] = 8;
     }
     prev = b;
+    out |= pad;
     {   // diagnóstico: RDA_RAM_VS="v1,v2,..." grava a RAM do EE em logs\ram_<v>.bin nesses VSyncs
         static const char* rv = (const char*)1; if (rv == (const char*)1) rv = getenv("RDA_RAM_VS");
         extern unsigned long g_vsync_count; static unsigned long feito;
@@ -1103,13 +1211,13 @@ static void mouse_botoes(USHORT f)
     if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) g_mb_meio = 1;
     if (f & (RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN)) g_mb_lado = 1;
     // Record press and release separately, even if both arrive before the next window tick.
-    if (g_shoulder_aim && (f & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
+    if ((g_shoulder_aim || g_lightgun) && (f & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
         RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN))) poll_input();
     if (f & RI_MOUSE_LEFT_BUTTON_UP)    { g_mb_esq = 0; if (nlog++ < 40) fprintf(stderr, "[mouse] esquerdo solto\n"); }
     if (f & RI_MOUSE_RIGHT_BUTTON_UP)   { g_mb_dir = 0; if (nlog++ < 40) fprintf(stderr, "[mouse] direito solto\n"); }
     if (f & RI_MOUSE_MIDDLE_BUTTON_UP)   g_mb_meio = 0;
     if (f & (RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP)) g_mb_lado = 0;
-    if (g_shoulder_aim && (f & (RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
+    if ((g_shoulder_aim || g_lightgun) && (f & (RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
         RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP))) poll_input();
 }
 
@@ -2297,6 +2405,7 @@ static void txt_1252(const char* in, char* out, int n)
 static void menu_abre(int on)
 {
     g_menu = on;
+    if (g_lightgun && on) poll_lightgun(0);
     if (on) { g_menu_sel = g_menu_sel < 0 || g_menu_sel >= M_N ? 0 : g_menu_sel; prende_mouse(0); }
     else { g_menu_fechou = GetTickCount(); if (GetForegroundWindow() == g_wnd) { if (g_menu_cursor) cursor_os(0); else prende_mouse(1); } else cursor_os(1); }
     InvalidateRect(g_wnd, 0, FALSE);
@@ -2447,7 +2556,11 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (ativa && ponteiro_proprio()) cursor_os(0);
         break;
     }
-    case WM_KILLFOCUS: prende_mouse(0); cursor_os(1); g_mb_esq = g_mb_dir = g_mb_meio = g_mb_lado = 0; break;
+    case WM_KILLFOCUS:
+        g_pad_needs_release = 1;
+        if (g_lightgun) poll_lightgun(0);
+        prende_mouse(0); cursor_os(1); g_mb_esq = g_mb_dir = g_mb_meio = g_mb_lado = 0;
+        break;
     case WM_LBUTTONDOWN: if (!g_mouse_preso && !ponteiro_proprio()) prende_mouse(1); break;   // (a click with the pointer up is a menu click)
     case WM_MOUSEMOVE: if (g_menu_cursor) InvalidateRect(h, 0, FALSE); break;   // the pointer follows the mouse between game frames
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(ponteiro_proprio() || g_mouse_preso ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
@@ -2597,6 +2710,7 @@ static void read_config(void)
     {
         if (!strncmp(line, "widescreen=", 11)) g_ws = atoi(line + 11) != 0;
         if (!strncmp(line, "entrelacado=1", 13)) g_entrelacado = 1;
+        if (!strncmp(line, "progressivo=", 12)) g_progressivo = atoi(line + 12) != 0;
         if (!strncmp(line, "tela_cheia=", 11)) g_fs = atoi(line + 11) != 0 ? 2 : 0;
         if (!strncmp(line, "filtro=", 7)) { const char* v = line + 7; g_escala = !strncmp(v, "suave", 5) ? 0 : !strncmp(v, "nitido", 6) ? 1 : !strncmp(v, "lanczos", 7) ? 2 : !strncmp(v, "alta", 4) ? 3 : !strncmp(v, "fsr", 3) ? 5 : 4; }
         if (!strncmp(line, "antisserrilhado=", 16)) g_aa = atoi(line + 16) != 0;
@@ -2639,6 +2753,7 @@ static void read_config(void)
         if (!strncmp(line, "mouse_sens=", 11)) { float v = (float)atof(line + 11); if (v > 0.01f && v < 20.f) g_mouse_sens = v; }
         if (!strncmp(line, "mouse_inverter_y=1", 18)) g_mouse_inv = 1;
         if (!strncmp(line, "mouse=0", 7)) g_mouse_on = 0;
+        if (!strncmp(line, "lightgun=", 9)) g_lightgun = atoi(line + 9) != 0;
         if (!strncmp(line, "fps=0", 5)) g_fps_on = 0;
         if (!strncmp(line, "threads_desenho=", 16) && atoi(line + 16) > 0) { static char tb[40]; g_threads_cfg = atoi(line + 16); snprintf(tb, sizeof tb, "RDA_THREADS_GS=%d", g_threads_cfg); _putenv(tb); }   // "auto" = automático
         if (!strncmp(line, "mouse_esquerdo=", 15) || !strncmp(line, "mouse_direito=", 14))
@@ -2664,6 +2779,7 @@ static void read_config(void)
         }
     }
     if (f) fclose(f);
+    if (getenv("RDA_PROGRESSIVO")) g_progressivo = atoi(getenv("RDA_PROGRESSIVO")) != 0;
     if (getenv("RDA_INTERP")) { extern volatile int g_interp_cfg; g_interp_cfg = atoi(getenv("RDA_INTERP")) != 0; }
     if (f && g_cfg_rev < 2) {
         // configs from before 0.0.18: the output post-process and maximum sharpening stacked on top of
@@ -2799,18 +2915,6 @@ static void amostra_inicia(HANDLE th, const char* nome)
     if (!InterlockedExchange(&g_amostra_iniciou, 1)) CloseHandle(CreateThread(0, 0, amostra_thread, 0, 0, 0));
 }
 
-static void load_optional_progressive_patch(void)
-{
-    extern int ee_load_progressive_patch(FILE* file);
-    char path[MAX_PATH * 2];
-    snprintf(path, sizeof path, "%s\\mods\\SLUS-20669_FBB5290C.pnach", g_root);
-    FILE* file = fopen(path, "r");
-    if (!file) return;
-    g_progressivo = ee_load_progressive_patch(file);
-    fclose(file);
-    fprintf(stderr, "[patch] No-Interlacing: %s\n", g_progressivo ? "enabled" : "incomplete or invalid");
-}
-
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     (void)prev; (void)cmd;
@@ -2839,7 +2943,6 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     snprintf(g_crash_marker, sizeof g_crash_marker, "%s\\logs\\falha.marca", g_root);
     SetUnhandledExceptionFilter(ao_cair);
     read_config(); gsgl_opcoes();
-    load_optional_progressive_patch();
     g_ws_atual = gsgl_cfg_wide = g_ws;
     _putenv(g_ws ? "RDA_WIDESCREEN=1" : "RDA_WIDESCREEN=0");
     { extern char g_dump_req_path[512]; snprintf(g_dump_req_path, sizeof g_dump_req_path, "%s\\logs\\abre_mira.gsd", g_root); }   // diagnóstico (mods.c)
@@ -2887,8 +2990,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         static char ce0[MAX_PATH * 2 + 32]; char d0[MAX_PATH * 2]; snprintf(d0, sizeof d0, "%s\\disco\\vu0", g_root); CreateDirectoryA(d0, 0); snprintf(ce0, sizeof ce0, "RDA_VU0_COLETA=%s", d0); if (!getenv("RDA_VU0_COLETA")) _putenv(ce0);
     }
     fprintf(stderr, "[win] ISO: %s\n", g_iso);
-    HMODULE xi = LoadLibraryA("xinput1_4.dll"); if (!xi) xi = LoadLibraryA("xinput1_3.dll"); if (!xi) xi = LoadLibraryA("xinput9_1_0.dll");
-    if (xi) g_xget = (XGetState)GetProcAddress(xi, "XInputGetState");
+    const char* lightgun_env = getenv("RDA_LIGHTGUN");
+    if (lightgun_env) g_lightgun = atoi(lightgun_env) != 0;
+    if (g_lightgun)
+    {
+        // The game's GunCon uses the original camera projection.
+        if (g_ombro_cfg < 0) g_ombro_cfg = g_shoulder_aim;
+        g_shoulder_aim = 0;
+        fprintf(stderr, "[gun] absolute pointer enabled\n");
+    }
+    HMODULE xi = carrega_xinput();
 
     InitializeCriticalSection(&g_lock);
     g_frame = (uint32_t*)calloc(1024 * 1024, 4);
@@ -2994,6 +3105,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         }
     }
 out:
+    if (xi) FreeLibrary(xi);
     if (g_dx_output == 12) dx12_shutdown();
     if (g_dx_output == 11) dx11_shutdown();
     fflush(stderr);

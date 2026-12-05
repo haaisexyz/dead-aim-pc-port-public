@@ -1361,13 +1361,30 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
 // 0x1D3AC4 turns X/Y into screen coordinates with the gun calibration. The port inverts that formula,
 // so a pointer over the game image (a mouse, or a Sinden gun, which reports an absolute mouse position)
 // lands where it points without calibrating.
-volatile int g_lightgun;                    // config lightgun=1 (F1 -> Controls)
-volatile float g_lg_u = -1.0f, g_lg_v = -1.0f;   // pointer over the game image, 0..1 (outside: < 0)
-volatile unsigned int g_lg_buttons;         // gun buttons in the game's word: trigger 0x20, A 0x800, B 0x400, C 0x200,
-                                            // start 0x80, select 0x40, d-pad up 0x1000 right 0x2000 down 0x4000 left 0x8000
+int g_lightgun;  // lightgun=1, read before starting the game thread
+// One snapshot across threads: [unread presses | held buttons | Y | X]. 0xFFFF means off screen.
+static uint64_t g_lightgun_state = UINT64_C(0xFFFFFFFF);
+#define LIGHTGUN_SAMPLE_MASK UINT64_C(0x0000FFFFFFFFFFFF)
+
+void lightgun_pointer(int x, int y, int width, int height, unsigned buttons, int active)
+{
+    if (!active)
+    {
+        __atomic_store_n(&g_lightgun_state, UINT64_C(0xFFFFFFFF), __ATOMIC_RELAXED);
+        return;
+    }
+    uint64_t aim = UINT64_C(0xFFFFFFFF);
+    if (x >= 0 && y >= 0 && x < width && y < height)
+        aim = ((uint64_t)y * 65535 / height << 16) | ((uint64_t)x * 65535 / width);
+    uint64_t previous = __atomic_load_n(&g_lightgun_state, __ATOMIC_RELAXED), next;
+    do
+    {
+        const unsigned pressed = buttons & ~(unsigned)(previous >> 32);
+        next = aim | ((uint64_t)buttons << 32) | (previous & ~LIGHTGUN_SAMPLE_MASK) | ((uint64_t)pressed << 48);
+    } while (!__atomic_compare_exchange_n(&g_lightgun_state, &previous, next, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+}
 int lightgun_report(uint8_t r[8])
 {
-    { static int env = -1; if (env < 0) { env = getenv("RDA_LIGHTGUN") != 0; if (env) g_lightgun = 1; } }
     if (!g_lightgun) return 0;
     // The gun counts as connected once it sends data (0x1D39D0 sets +8). Connected at boot, the game opens
     // its Aim Adjustment screen (centre shot, off-screen shot, corner shot). The pointer needs no
@@ -1375,8 +1392,9 @@ int lightgun_report(uint8_t r[8])
     // still works afterwards.
     if (!g_pc_em_jogo_vs && !rd32(0x4394C0 + 8)) return 0;
     const uint32_t st = 0x4394C0, scr = 0x295250, cal = 0x2DDF98;
-    unsigned int w = g_lg_buttons;
-    float u = g_lg_u, v = g_lg_v;
+    const uint64_t sample = __atomic_fetch_and(&g_lightgun_state, LIGHTGUN_SAMPLE_MASK, __ATOMIC_RELAXED);
+    unsigned int w = (uint16_t)(sample >> 32) | (unsigned int)(sample >> 48);
+    float u = (uint16_t)sample / 65535.0f, v = (uint16_t)(sample >> 16) / 65535.0f;
     {   // scripted test: RDA_LIGHTGUN_TESTE="u,v,first,last[,buttons];..." points at (u,v) from VSync `first` on
         // and holds the buttons (default: the trigger, 0x20) until `last`
         static int lido, n; static float tu[16], tv[16]; static unsigned long t0[16], t1[16]; static unsigned tb[16];

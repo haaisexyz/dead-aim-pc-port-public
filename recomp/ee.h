@@ -127,6 +127,18 @@ void mod_scale_player_step(uint32_t player, uint32_t step);
 int mod_keep_shoulder_aim(uint32_t player);
 #define EE_TRACE(a) (g_trace_ring[(g_trace_pos++) & 255] = (a), g_cov[((a) >> 2) & 0xFFFFF] == 2 ? mod_gancho(c, (a)) : (void)(g_cov[((a) >> 2) & 0xFFFFF] = 1))
 
+// ------------------------------------------------------------------ funções nativas (C++ legível, fase 2)
+// recomp.py põe NATIVO_GANCHO(endereço) na entrada de cada função traduzida. Quando há versão nativa
+// registrada para o endereço (src/nativo/*.cpp), o despachante roda a nativa, ou as duas no teste
+// diferencial (recomp/nativo.c). Para as outras funções g_nat_modo é 0: custa um byte lido por chamada.
+extern uint8_t g_nat_modo[1 << 20];
+extern uint32_t g_nat_bypass;
+int nativo_despacha(Ctx* c, uint32_t a);
+#define NATIVO_GANCHO(a) do { if (__builtin_expect(g_nat_modo[((a) >> 2) & 0xFFFFF], 0)) { \
+        if (g_nat_bypass == (a)) g_nat_bypass = 0; else if (nativo_despacha(c, (a))) return; } } while (0)
+// efeitos fora da RAM (syscall, registrador de hardware): o teste diferencial não pode repetir a função
+extern volatile unsigned long g_nat_efeitos;
+
 // ------------------------------------------------------------------ serviços do runtime
 void ee_call(Ctx* c, uint32_t addr);               // chamada indireta (jalr, jr fora da função)
 void ee_syscall(Ctx* c);

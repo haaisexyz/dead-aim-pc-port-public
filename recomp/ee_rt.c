@@ -20,32 +20,6 @@ extern const FuncEntry g_funcs[];
 extern const int g_func_count;
 
 uint8_t* ram;
-/* The optional PCSX2 patch supplies values for these three display fields. */
-static const uint32_t progressive_fields[] = { 0x28A268, 0x28A274, 0x28A284 };
-static uint32_t progressive_values[3];
-static int progressive_enabled;
-
-int ee_load_progressive_patch(FILE* file)
-{
-    unsigned mask = 0;
-    char line[256];
-    progressive_enabled = 0;
-    while (fgets(line, sizeof line, file)) {
-        unsigned encoded, value;
-        if (sscanf(line, "patch=1,EE,%8x,extended,%8x", &encoded, &value) != 2
-            || value > 0xffffu)
-            continue;
-        for (unsigned i = 0; i < sizeof progressive_fields / sizeof progressive_fields[0]; i++) {
-            if (encoded == (0x20000000u | progressive_fields[i])) {
-                progressive_values[i] = value;
-                mask |= 1u << i;
-            }
-        }
-    }
-    progressive_enabled = !ferror(file) && mask == 7;
-    return progressive_enabled;
-}
-
 uint32_t g_test_pc_actions;   // Optional scripted keyboard actions, on the game thread.
 void (*g_present)(void);
 extern unsigned long g_vsync_count;
@@ -111,6 +85,10 @@ void ee_call(Ctx* c, uint32_t addr)
         longjmp(g_exit, 2);
     }
     if (g_trace) LOG("[call] %08X\n", addr);
+    {   // RDA_TRACE_V=v0,v1: the indirect calls (task updates, virtual functions) of those VSyncs, with ra and a0
+        static unsigned long t0 = 1, t1; if (t0 == 1) { const char* e = getenv("RDA_TRACE_V"); t0 = e ? strtoul(e, (char**)&e, 10) : ~0ul; t1 = e && *e == ',' ? strtoul(e + 1, 0, 10) : t0; }
+        if (g_vsync_count >= t0 && g_vsync_count <= t1) LOG("[tv] v%lu %08X ra %08X a0 %08X\n", g_vsync_count, addr, c->r[31].uw, c->r[4].uw);
+    }
     if (addr == 0x001880CC) { extern unsigned long g_exec_n, g_exec_passo; g_exec_n++; g_exec_passo += rd32(0x294350); }   // CTaskVSync::Execute: um quadro da lógica
     if (addr == 0x001D2168) { extern uint32_t g_setup_obj, g_open_obj; g_setup_obj = c->r[4].uw; }
     if (addr == 0x001B877C) { extern uint32_t g_open_obj; g_open_obj = c->r[4].uw; }
@@ -179,6 +157,66 @@ unsigned long g_vsync_count;
 static struct { double t0; uint32_t base; uint64_t ult; } g_tim[4];   // ult: contagem (sem dar a volta) já vista pelas interrupções
 static uint32_t g_io[0x10000 / 4];
 uint32_t* io_regs(void) { return g_io; }
+static double g_vs_next;   // when the next VSync is due (pump_interrupts)
+static uint32_t g_dma_pending;   // (defined below: DMA ends not yet handed to the game)
+// IDLE WAITS. Between frames the game does not sleep: it spins reading Timer 1 (the HBLANK counter, mode 0x83)
+// in two loops, about 200 000 reads per VSync, which kept one processor core at 100 % all the time:
+//  - 0x00188160 (main loop): until CTaskVSync releases the next logic frame (the VSync), calling an idle
+//    method (f_001D0FE0) with the counter each time;
+//  - 0x001D1140 (f_001D1110, after a frame is sent): until the pending action at obj + 408 has run.
+// Both run that action (f_001D1378 -> f_001D3910) only when the counter's low byte is in 201..255. Nothing
+// else changes while they spin, except through time: the VSync, that raster window, and the interrupts and
+// thread switches pump_interrupts delivers. So the thread now sleeps until the earliest of the next VSync
+// and the start of the window (1.5 ms early, then spins as before: a late wake-up must not delay the VSync),
+// at most 1 ms at a time, so a thread woken by something else (the disc) still runs within a millisecond.
+// Never while a DMA end is pending: deliver_dma hands it to the game after a number of hardware reads, not
+// after a time, so sleeping between reads delayed it by milliseconds (the next transfer with it: frame-time
+// jitter doubled). RDA_ESPERA_GIRA=1: the old spinning.
+#ifdef _WIN32
+static void espera_precisa(double s)
+{
+    static HANDLE h; static int ini;
+    if (!ini)
+    {
+        ini = 1; h = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        // A process that sleeps between frames can be put in Windows 11's power-saving mode (EcoQoS: lower
+        // clocks) when its window is not in front, which made frame times less even. Opt out, as games do
+        // (SetProcessInformation, ProcessPowerThrottling, execution speed: not throttled; Windows 8+).
+        typedef BOOL (WINAPI *SPI)(HANDLE, int, LPVOID, DWORD);
+        SPI spi = (SPI)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetProcessInformation");
+        struct { ULONG Version, ControlMask, StateMask; } pt = { 1, 1, 0 };
+        if (spi) spi(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &pt, sizeof pt);
+    }
+    if (h) { LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(s * 1e7); if (SetWaitableTimer(h, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(h, 50); return; } }
+    if (s >= 0.0015) Sleep(1);   // (older Windows: 1 ms ticks with timeBeginPeriod(1))
+}
+#else
+static void espera_precisa(double s) { struct timespec t = { 0, (long)(s * 1e9) }; nanosleep(&t, NULL); }
+#endif
+unsigned long g_espera_dormiu;   // diagnostics: sleeps taken in the idle waits
+static void espera_ociosa(uint32_t ra, uint32_t cnt, double t)
+{
+    static int gira = -1; if (gira < 0) { const char* e = getenv("RDA_ESPERA_GIRA"); gira = e && *e == '1'; }
+    if (gira || g_dma_pending) return;
+    uint32_t obj;
+    if (ra == 0x00188168) obj = g_ctx.r[17].uw;        // main loop: the object of the idle method (offset 0 seen)
+    else if (ra == 0x001D1148) obj = g_ctx.r[16].uw;   // f_001D1110
+    else return;
+    if (g_vs_next <= 0) return;
+    double ate = g_vs_next;
+    if ((obj & 3) == 0 && obj < 0x2000000 && rd32(obj + 408))
+    {   // the action waits for the raster window
+        const uint32_t lb = cnt & 0xFF;
+        if (lb >= 201) return;
+        const double w = t + (201 - lb) / 15734.0;
+        if (w < ate) ate = w;
+    }
+    double d = ate - t - 0.0015;
+    if (d < 0.0004) return;
+    if (d > 0.001) d = 0.001;
+    g_espera_dormiu++;
+    espera_precisa(d);
+}
 static uint32_t timer_count(int n)
 {
     uint32_t mode = g_io[(n * 0x800 + 0x10) / 4], comp = g_io[(n * 0x800 + 0x20) / 4] & 0xFFFF;
@@ -246,6 +284,7 @@ static void timers_irq(void)
 unsigned long g_ipu_reads, g_ipu_writes;
 uint32_t io_read32(uint32_t a)
 {
+    g_nat_efeitos++;   // hardware: o teste diferencial (nativo.c) não repete a função
     if ((a & 0xFFFFF000u) == 0x10002000u) { extern uint32_t ipu_read(uint32_t); g_ipu_reads++; pump_interrupts(); return ipu_read(a); }
     uint32_t off = a & 0xFFFF;
     if ((a & 0xFFFF0000u) == 0x10000000u)
@@ -257,7 +296,9 @@ uint32_t io_read32(uint32_t a)
         {
             pump_interrupts();
             int n = off >> 11;
-            return timer_count(n);
+            const uint32_t cnt = timer_count(n);
+            if (n == 1) espera_ociosa(g_ctx.r[31].uw, cnt, now_s());
+            return cnt;
         }
         if (off == 0xF000) { pump_interrupts(); return g_intc_stat; }   // INTC_STAT
         if (off == 0xE010) return g_dstat;                                 // D_STAT
@@ -296,6 +337,7 @@ static void deliver_dma(void)
 extern uint64_t gs_priv[0x200];
 void io_write32(uint32_t a, uint32_t v)
 {
+    g_nat_efeitos++;
     if ((a & 0xFFFFE000u) == 0x10000000u && (a & 0x7FF) <= 0x30 && ((a >> 11) & 3) < 4 && (a & 0xFFFF) < 0x2000)
     {
         int n = (a >> 11) & 3, reg = a & 0x7FF;
@@ -427,6 +469,7 @@ void gs_on_flip(void)
 void gs_flip_hint32(uint32_t off) { gs_flip_hint(off); }
 void io_write64(uint32_t a, uint64_t v)
 {
+    g_nat_efeitos++;
     if ((a & 0xFFFF0000u) == 0x12000000u)
     {
         if (RDA_ENV("RDA_GSLOG") && (a & 0xFFFF) < 0x100) { static int k; if (k++ < 400) fprintf(stderr, "[gspriv] %04X = %016llX\n", a & 0xFFFF, (unsigned long long)v); }
@@ -436,6 +479,7 @@ void io_write64(uint32_t a, uint64_t v)
 }
 void io_write128(uint32_t a, const Reg128* v)
 {
+    g_nat_efeitos++;
     if ((a & 0xFFFFFFF0u) == 0x10007010u) { extern void ipu_fifo_write(const uint8_t*); ipu_fifo_write((const uint8_t*)v); return; }
 }   // FIFOs (VIF/GIF): a seguir
 
@@ -457,6 +501,7 @@ uint32_t iop_sif_get_reg(uint32_t reg);
 
 void ee_syscall(Ctx* c)
 {
+    g_nat_efeitos++;
     int32_t n = (int32_t)c->r[3].w;
     uint32_t a0 = c->r[4].uw, a1 = c->r[5].uw, a2 = c->r[6].uw, a3 = c->r[7].uw;
     int an = n < 0 ? -n : n;
@@ -551,6 +596,8 @@ static void call_handlers(int cause)
     #define level g_irq_level
     if (busy[cause & 0x1FF] || level >= 8) return;   // a mesma causa não se aninha (causas diferentes podem)
     busy[cause & 0x1FF]++;
+    extern int g_nat_irq; extern volatile unsigned long g_nat_efeitos;
+    g_nat_irq++; g_nat_efeitos++;   // nativo.c: tratadores ficam fora do teste diferencial
     for (int i = 0; i < g_nhandlers; i++)
     {
         if (g_handlers[i].cause != cause || !g_handlers[i].func) continue;
@@ -564,6 +611,7 @@ static void call_handlers(int cause)
         { double dt = now_s() - t0; static int k; if (dt > 0.05 && k++ < 6) LOG("[irq] tratador da causa %X levou %.0f ms\n", cause, dt * 1000); }
         level--;
     }
+    g_nat_irq--;
     busy[cause & 0x1FF]--;
     #undef level
 }
@@ -591,7 +639,7 @@ static void append_vsync_log(char* buffer, size_t capacity, size_t* used, const 
 unsigned long g_vs_adiados, g_vs_estouros; double g_vs_adiado_max;   // elastic VSync (log)
 static void pump_interrupts(void)
 {
-    static double next;
+    #define next g_vs_next
     deliver_dma();
     { static int on = -1; if (on < 0) { const char* e = getenv("RDA_TIMER_IRQ"); on = e && *e == '1'; } if (on) timers_irq(); }   // em teste: ver timers_irq
     double t = now_s();
@@ -623,9 +671,12 @@ static void pump_interrupts(void)
     }
     else { next += 1.0 / 60; if (t > next + 0.1) next = t + 1.0 / 60; }
     g_vsync_count++;
-    if (progressive_enabled)
-        for (unsigned i = 0; i < sizeof progressive_fields / sizeof progressive_fields[0]; i++)
-            wr32(progressive_fields[i], progressive_values[i]);
+    {   // Progressive output (PCSX2 "no interlace" patch for SLUS-20669, as a per-VSync write like a pnach):
+        // the game keeps a full-height display buffer instead of squeezing every frame into 224-line fields
+        // with a line blend, which halved the vertical resolution of everything (text looked blurred).
+        extern int g_progressivo;
+        if (g_progressivo) { wr32(0x28A268, 0x50); wr32(0x28A274, 0x1E0); wr32(0x28A284, 0); }
+    }
     {   // 0x2DE188: the inventory/status screen is open (the load/save screens reuse its background texture)
         extern volatile int g_inventario_aberto;
         __atomic_store_n(&g_inventario_aberto, rd32(0x2DE188) != 0, __ATOMIC_RELAXED);
@@ -755,6 +806,7 @@ static void pump_interrupts(void)
     }
     { extern void pad_update(void); pad_update(); }
     { extern void mod_tick(void); mod_tick(); }   // mods de jogabilidade (mods.c)
+    { extern void nativo_tick(void); nativo_tick(); }   // resumo das funções nativas a cada 10 s (nativo.c)
     if (RDA_ENV("RDA_QUADROS") && g_vsync_count % 30 == 0)
     {
         extern int gs_frame_rgba(uint32_t*, int*, int*);
@@ -773,6 +825,7 @@ static void pump_interrupts(void)
         if (!f_antes && rd32(0x294558) == 1) liberou_vs = g_vsync_count;   // this VSync released a logic frame
     }
     if (!g_noswitch) { extern void maybe_preempt(void); maybe_preempt(); }
+    #undef next
 }
 
 // nenhuma thread pode rodar: roda as interrupções até alguém acordar (ou chegar o próximo VSync).
@@ -791,7 +844,7 @@ void ee_idle_wait(void)
         pump_interrupts_noswitch();
         if (v != g_vsync_count || thr_alguem_pronto()) break;
         if (volta < 64) { sched_cede_curto(); continue; }   // primeiras voltas: só cede o processador
-        usleep(500);
+        espera_precisa(0.0005);   // (was usleep(500): on Windows that is Sleep(0), so this spun too)
     }
     g_t_ocioso += __builtin_ia32_rdtsc() - t0;
     if (v != g_vsync_count && ++idle % 600 == 0) LOG("[thr] todas as threads esperando há %lu quadros\n", idle);
@@ -921,6 +974,7 @@ int main(int argc, char** argv)
     if (secs > 0) { signal(SIGALRM, on_alarm); alarm(secs); }
 #endif
     LOG("[ee] %d funções traduzidas; entrada 0x%08X\n", g_func_count, entry);
+    { extern void nativo_inicia(void); nativo_inicia(); }   // funções reescritas em C++ (nativo.c, src/nativo)
     { extern void mods_inicia(void); mods_inicia(); }   // ganchos dos mods (mods.c)
     int r = setjmp(g_exit);
     if (r == 0) { ee_call(c, entry); LOG("[ee] a entrada retornou\n"); }

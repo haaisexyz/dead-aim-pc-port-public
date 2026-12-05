@@ -209,7 +209,7 @@ static void shoulder_motion(Ctx* c)
     ry = fabsf(ry)>0.10f ? copysignf((fabsf(ry)-0.10f)/0.90f,ry) : 0;
     const float sensitivity=0.0024f*g_mira_sens*g_mouse_sens_pc;
     const float duration=(float)(step>3 ? 1 : step);
-    const float delta_pitch=(dy*sensitivity+ry*0.022f*duration)*(g_mouse_inv_pc?-1:1);
+    const float delta_pitch=dy*sensitivity*(g_mouse_inv_pc?-1:1)+ry*0.022f*duration;
     const float delta_yaw=dx*sensitivity+rx*0.028f*duration;
     const int turning=(g_mod_cmd&(CMD_ESQ|CMD_DIR))!=0 && rd32(p+PLAYER_MOVE_MODE)!=PLAYER_PARALLEL_WALK;
     const int steer_actor=mode!=0 || (g_mouse_girar && !girando);

@@ -35,7 +35,8 @@ ELF = os.path.join(B, "SLUS_206.69")
 EXE = os.path.join(ROOT, "bin", "rda_jogo.exe")
 
 RUNTIME = ["ee_rt", "iop_hle", "ee_ops", "cdvd_hle", "dma", "gs", "gs_thread", "threads", "ipu", "vu", "vu_core0",
-           "vu_core1", "vu1_nat_rt", "audio", "spu", "mods", "mc_hle", "fsr_con", "win_main"]
+           "vu_core1", "vu1_nat_rt", "audio", "spu", "mods", "mc_hle", "fsr_con", "win_main", "nativo"]
+NATIVO = os.path.join(ROOT, "src", "nativo")   # the game's code rewritten in readable C++ (phase 2)
 RENDERER = ["gs", "gs_mem", "gs_gl", "textures", "aa", "render/gl_loader", "gsgl_ponte", "hdpack", "sdl_compat"]
 IMGUI = ["imgui", "imgui_draw", "imgui_tables", "imgui_widgets", "imgui_impl_win32", "imgui_impl_opengl2"]
 LIBS = ["-lwinmm", "-lopengl32", "-lgdi32", "-luser32", "-ldwmapi", "-limm32", "-lcomdlg32",
@@ -198,6 +199,14 @@ def main():
             headers.extend(("dx12_scene.h", "dx12_native_window.h"))
         jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)],
                      [os.path.join(RECOMP, header) for header in headers]))
+
+    # Native C++ versions of game functions: each file registers its functions with recomp/nativo.c
+    nat_hdr = [os.path.join(NATIVO, f) for f in os.listdir(NATIVO) if f.endswith(".h")] + [os.path.join(RECOMP, "ee.h"), os.path.join(RECOMP, "nativo.h")]
+    for f in sorted(os.listdir(NATIVO)):
+        if f.endswith(".cpp"):
+            src = os.path.join(NATIVO, f); obj = os.path.join(OBJ, "nat_" + f[:-4] + ".o")
+            jobs.append((src, obj, [gxx, "-O2", "-std=gnu++17", "-fno-strict-aliasing", "-Wall", "-I" + rel(RECOMP), "-I" + rel(NATIVO),
+                                    "-c", rel(src), "-o", rel(obj)], nat_hdr))
 
     # Compiler identity and the full build recipe invalidate cached objects.
     build_key = hashlib.sha256()

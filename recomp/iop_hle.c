@@ -173,7 +173,10 @@ int iop_rpc(uint32_t sid, uint32_t fno, uint32_t send, uint32_t ssize, uint32_t 
     {   // USBGUN.IRX (GunCon2): with the light-gun mode on, the PC pointer answers the poll (mods.c)
         extern int lightgun_report(uint8_t out[8]);
         uint8_t r[8];
-        if (lightgun_report(r)) { for (uint32_t i = 0; i < rsize; i += 4) wr32(recv + i, 0); for (int i = 0; i < 8; i++) wr8(recv + i, r[i]); return 0; }
+        if (!lightgun_report(r)) memset(r, 0, sizeof r);
+        for (uint32_t i = 0; i < sizeof r; ++i) wr8(recv + i, r[i]);
+        for (uint32_t i = sizeof r; i < rsize; ++i) wr8(recv + i, 0);
+        return 0;
     }
     if (sid == 0x04649765)
     {
