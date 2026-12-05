@@ -287,7 +287,7 @@ static class Ini
 class LauncherForm : Form
 {
     const int W = 980, H = 600;
-    const string Version = "alpha 1.0.0";
+    const string Version = "alpha 1.0.1";
     float k = 1f;
 
     // ticket geometry
