@@ -10,7 +10,7 @@
 //     /win32icon:launcher\app.ico /out:"Resident Evil Dead Aim.exe" launcher\Launcher.cs
 //   (or run launcher\build.cmd)
 //
-// On the first start the launcher builds the game on the player's computer: it downloads the
+// After the player chooses Prepare the game, the launcher downloads the
 // build tools from their official sources (python.org, PyPI, WinLibs on GitHub; SHA-256 checked),
 // then runs tools\build.py, which reads the executable from the player's own disc image. Nothing
 // from the game is shipped with the launcher.
@@ -312,6 +312,7 @@ class LauncherForm : Form
     // building the game on this computer (first start, and quick re-optimization after playing)
     volatile bool preparing; volatile int prepPct; volatile string prepStep = "", prepNote = "";
     string prepError; Process buildProc; bool closing;
+    bool buildRequired;
     class Pkg { public string Name, Url, Sha256; public long Size; public Pkg(string n, string u, long z, string h) { Name = n; Url = u; Size = z; Sha256 = h; } }
     static readonly Pkg Python = new Pkg("python-3.12.10-embed-amd64.zip", "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip", 11133606, "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3");
     static readonly Pkg Rabbitizer = new Pkg("rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", "https://files.pythonhosted.org/packages/25/fa/56eb68dbd6414590d0c0e843e3fd6eac1c1d9b6ad1b1f8a78e4d82b0cd0f/rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", 125350, "3066c0484b9ea458a5b446ca41cf42b9ee9163f602a7796b699037f2aa9a8524");
@@ -409,6 +410,7 @@ class LauncherForm : Form
     // ------------------------------------------------------------------ disc
     void Verify(string path)
     {
+        if (checking || preparing) return;
         iso = path; problem = null; checking = true; volume = "";
         var t = new Thread(delegate ()
         {
@@ -417,14 +419,19 @@ class LauncherForm : Form
             BeginInvoke((MethodInvoker)delegate
             {
                 checking = false; problem = why; volume = vol; stampAt = Now;
-                if (why == null) { Save(); prepError = null; if (NeedsBuild()) Prepare(); }
+                if (why == null)
+                {
+                    Save();
+                    prepError = null;
+                    buildRequired = NeedsBuild();
+                }
             });
         });
         t.IsBackground = true; t.Start();
     }
 
     bool Ready { get { return iso != null && !checking && problem == null; } }
-    bool CanBoard { get { return Ready && !preparing && prepError == null && File.Exists(GameExe); } }
+    bool CanBoard { get { return Ready && !preparing && prepError == null && !buildRequired && File.Exists(GameExe); } }
     string GameExe { get { return System.IO.Path.Combine(root, "bin", "rda_jogo.exe"); } }
     // build tools live in a short fixed folder shared by all versions (deep project folders would hit
     // the 260-character path limit while unpacking the compiler); delete it to remove them
@@ -585,7 +592,9 @@ class LauncherForm : Form
                 }
             }
             if (BuildIdentity() != identity) throw new IOException("The disc image changed during preparation.");
+            if (!File.Exists(GameExe)) throw new IOException("Preparation finished but bin\\rda_jogo.exe is missing.");
             File.WriteAllText(System.IO.Path.Combine(root, ".build", "built.txt"), identity);
+            buildRequired = false;
             prepPct = 100; prepStep = "Ready";
         }
         catch (Exception e) { if (!closing) prepError = e.Message; }
@@ -718,7 +727,7 @@ class LauncherForm : Form
     void Launch()
     {
         string exe = System.IO.Path.Combine(root, "bin", "rda_jogo.exe");
-        if (!File.Exists(exe)) { Prepare(); return; }
+        if (!File.Exists(exe)) { buildRequired = true; return; }
         Save();
         try
         {
@@ -755,7 +764,7 @@ class LauncherForm : Form
             case "close": Close(); break;
             case "min": WindowState = FormWindowState.Minimized; break;
             case "main": MainAction(); break;
-            case "change": if (!checking) ChooseIso(); break;
+            case "change": if (!checking && !preparing) ChooseIso(); break;
             case "full": fullscreen = !fullscreen; Save(); break;
             case "wide": wide = !wide; Save(); break;
             case "hd": hdTextures = !hdTextures; Save(); break;
@@ -784,9 +793,11 @@ class LauncherForm : Form
     void MainAction()
     {
         if (checking || preparing) return;
-        if (!Ready) ChooseIso();
-        else if (CanBoard && !NeedsBuild()) Launch();
-        else Prepare();
+        if (!Ready) { ChooseIso(); return; }
+        bool prepareRequested = buildRequired || !File.Exists(GameExe);
+        buildRequired = NeedsBuild();
+        if (!buildRequired) Launch();
+        else if (prepareRequested) Prepare();
     }
     protected override void OnKeyDown(KeyEventArgs e)
     {
@@ -795,7 +806,8 @@ class LauncherForm : Form
     }
     protected override void OnDragEnter(DragEventArgs e)
     {
-        if (e.Data.GetDataPresent(DataFormats.FileDrop)) { e.Effect = DragDropEffects.Copy; dragOver = true; }
+        if (!checking && !preparing && e.Data.GetDataPresent(DataFormats.FileDrop))
+        { e.Effect = DragDropEffects.Copy; dragOver = true; }
     }
     protected override void OnDragLeave(EventArgs e) { dragOver = false; }
     protected override void OnDragDrop(DragEventArgs e)
@@ -1042,7 +1054,8 @@ class LauncherForm : Form
                 g.DrawString(i == 3 ? vals[i] : Typed(vals[i], i * 0.12f), f, b, x - 1, y);
         }
         // "select your own ISO" next to the disc line
-        TextLink(g, "change", iso == null ? "Select your ISO" : "Change ISO", sx - 26, TY + 114, true);
+        if (!checking && !preparing)
+            TextLink(g, "change", iso == null ? "Select your ISO" : "Change ISO", sx - 26, TY + 114, true);
 
         // preferences: a three-column grid, renderer on its own row
         float py = TY + 336, cw = 196;
@@ -1064,6 +1077,7 @@ class LauncherForm : Form
         else if (Ready && preparing) s = prepNote;
         else if (iso == null && !checking) s = "Select your own disc image, or drop the .iso file on the pass.";
         else if (CanBoard) s = "Settings are saved automatically. Press F1 in game for the full options menu.";
+        else if (Ready && prepError == null) s = "Preparation builds from your disc and may download up to 290 MB of build tools.";
         if (string.IsNullOrEmpty(s)) return;
         using (var f = F(Label, 12.5f)) using (var b = new SolidBrush(c))
             g.DrawString(s, f, b, new RectangleF(TX, TY + TH + 12, TW, 20));
