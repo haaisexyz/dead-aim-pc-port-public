@@ -1,19 +1,21 @@
 # Resident Evil: Dead Aim PC Port
 
-**[Português](#português) · [English](#english) · [Alpha 1.0.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha)**
+**[Português](#português) · [English](#english) · [Alpha 1.0.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.1-alpha)**
 
 ## Português
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.0.0
+### Instalação da Alpha 1.0.1
 
-1. Baixe **DeadAimPort-alpha-1.0.0.zip** na [release Alpha 1.0.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha) e extraia o pacote em uma pasta nova e vazia.
+1. Extraia **DeadAimPort-alpha-1.0.1.zip** em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
 
-Na primeira abertura, o launcher baixa cerca de 290 MB de ferramentas de fontes oficiais, verifica os arquivos por SHA-256 e compila o jogo localmente a partir da sua ISO. É preciso ter internet nessa etapa. O jogo continua usando a ISO depois da instalação. As ferramentas ficam em `%LOCALAPPDATA%\DeadAimPort\tools`.
+Ao clicar em **Prepare the game**, o launcher baixa as ferramentas que faltam de fontes oficiais (cerca de 290 MB na primeira preparação), verifica os arquivos por SHA-256 e compila o jogo localmente a partir da sua ISO. O download precisa de internet. O jogo continua usando a ISO depois da instalação. As ferramentas ficam em `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+Se o Microsoft Defender sinalizar um arquivo, mantenha a proteção ativa e o arquivo em quarentena. Informe ao projeto o nome do arquivo e o nome da detecção. Eles aparecem em **Segurança do Windows → Proteção contra vírus e ameaças → Histórico de proteção**.
 
 Se você já jogava uma versão anterior, copie `saves\` e, se quiser preservar as configurações, `config\rda.ini` para a pasta nova. Use **Change ISO** se o caminho da imagem tiver mudado.
 
@@ -51,14 +53,16 @@ Projeto de fãs por **haaisexyz**, sem vínculo com Capcom ou Sony. As marcas id
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.0.0
+### Installing Alpha 1.0.1
 
-1. Download **DeadAimPort-alpha-1.0.0.zip** from the [Alpha 1.0.0 release](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0-alpha) and extract it into a new, empty folder.
+1. Extract **DeadAimPort-alpha-1.0.1.zip** into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
 
-On first launch, the launcher downloads about 290 MB of build tools from official sources, verifies them with SHA-256, and builds the game locally from your ISO. This step requires internet access. The game still reads the ISO after setup. Build tools are stored in `%LOCALAPPDATA%\DeadAimPort\tools`.
+When you select **Prepare the game**, the launcher downloads any missing build tools from official sources (about 290 MB on first setup), verifies them with SHA-256, and builds the game locally from your ISO. The download requires internet access. The game still reads the ISO after setup. Build tools are stored in `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+If Microsoft Defender flags a file, keep protection enabled and leave the file quarantined. Report the affected filename and detection name to the project. You can find both under **Windows Security → Virus & threat protection → Protection history**.
 
 If you are upgrading, copy `saves\` and, to keep your settings, `config\rda.ini` into the new folder. Use **Change ISO** if the image has moved.
 
