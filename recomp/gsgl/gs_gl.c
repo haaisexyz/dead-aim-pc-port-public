@@ -21,6 +21,7 @@
 #include "render/gl_loader.h"
 #include "movie/movie.h"
 #include "../port_hud.h"
+#include "pc_parse.h"   /* pc_fopen (aquece_gl.txt) */
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -542,6 +543,169 @@ static void attach_depth(GLuint fbo, GLuint dt)
     if (i == natt) { if (natt == 32) { natt = 0; i = 0; } natt++; }
     att[i].fbo = fbo; att[i].dt = dt;
 }
+/* port do Dead Aim: objetos da placa reaproveitados. Criar uma textura ou um alvo novo custa de 1,5 a 9 ms no
+   driver (medido na entrada de sala: dezenas deles nos primeiros quadros, as travadas das áreas não visitadas).
+   Os que saem de uso ficam guardados (por formato e tamanho) para o próximo pedido igual, e os tamanhos usados
+   ficam anotados em aquece_gl.txt: na sessão seguinte são criados durante os logos, antes de fazerem falta. */
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_HALF_FLOAT
+#define GL_HALF_FLOAT 0x140B
+#endif
+enum { GPOOL = 64, RTPOOL = 24, AQ_MAX = 400 };
+#define POOL_MAX_BYTES ((size_t)160 << 20)
+static struct { GLuint tex; GLenum fmt; int w, h; } gpool[GPOOL];
+static int gpool_n; static size_t gpool_bytes;
+static struct { GLuint tex, fbo; int w, h; } rtpool[RTPOOL];
+static int rtpool_n; static size_t rtpool_bytes;
+static struct { char k; unsigned fmt; int w, h; float s; } aq[AQ_MAX];
+static int aq_n, aq_lido;
+static size_t px_bytes(GLenum fmt, int w, int h) { return (size_t)w * h * (fmt == GL_RGBA16F ? 8 : 4); }
+static void aq_caminho(char* p, size_t n) { SDL_snprintf(p, n, "%s/aquece_gl.txt", g_config.save_dir[0] ? g_config.save_dir : "."); }
+static void aq_le(void)
+{
+    char p[1100], linha[128]; FILE* f;
+    aq_lido = 1;
+    aq_caminho(p, sizeof p);
+    if (!(f = pc_fopen(p, "r"))) return;
+    while (aq_n < AQ_MAX && fgets(linha, sizeof linha, f)) {
+        char k; unsigned fmt; int w, h; float s;
+        if (sscanf(linha, "%c %u %d %d %f", &k, &fmt, &w, &h, &s) == 5 && (k == 'r' || k == 't') && w > 0 && h > 0 && w <= 8192 && h <= 8192)
+            { aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = s; aq_n++; }
+    }
+    fclose(f);
+}
+/* um tamanho criado agora: anotado uma vez (para o aquecimento da próxima sessão) */
+static void aq_anota(char k, GLenum fmt, int w, int h)
+{
+    /* quantos deste tamanho a sessão já criou x quantas linhas iguais há na lista: uma linha por objeto */
+    static struct { char k; unsigned fmt; int w, h; float s; int n; } ses[AQ_MAX]; static int ses_n;
+    int i, linhas = 0, *n = NULL;
+    if (!aq_lido) aq_le();
+    for (i = 0; i < ses_n; i++) if (ses[i].k == k && ses[i].fmt == fmt && ses[i].w == w && ses[i].h == h && ses[i].s == g_scale) { n = &ses[i].n; break; }
+    if (!n) {
+        if (ses_n == AQ_MAX) return;
+        ses[ses_n].k = k; ses[ses_n].fmt = fmt; ses[ses_n].w = w; ses[ses_n].h = h; ses[ses_n].s = g_scale; ses[ses_n].n = 0;
+        n = &ses[ses_n++].n;
+    }
+    ++*n;
+    for (i = 0; i < aq_n; i++) if (aq[i].k == k && aq[i].fmt == fmt && aq[i].w == w && aq[i].h == h && aq[i].s == g_scale) linhas++;
+    if (*n <= linhas || aq_n == AQ_MAX) return;
+    aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = g_scale; aq_n++;
+    char p[1100]; FILE* f; aq_caminho(p, sizeof p);
+    if ((f = pc_fopen(p, "a"))) { fprintf(f, "%c %u %d %d %.3f\n", k, (unsigned)fmt, w, h, g_scale); fclose(f); }
+}
+static GLuint gpool_new(GLenum fmt, int w, int h)
+{
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    if (fmt == GL_RGBA16F) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+    else glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+static void gpool_put(GLuint t, GLenum fmt, int w, int h)
+{
+    const size_t b = px_bytes(fmt, w, h);
+    if (!t) return;
+    if (b > POOL_MAX_BYTES) { glDeleteTextures(1, &t); return; }
+    while (gpool_n && (gpool_n == GPOOL || gpool_bytes + b > POOL_MAX_BYTES)) {   /* (cheio: os mais antigos saem) */
+        glDeleteTextures(1, &gpool[0].tex); gpool_bytes -= px_bytes(gpool[0].fmt, gpool[0].w, gpool[0].h);
+        memmove(&gpool[0], &gpool[1], (size_t)--gpool_n * sizeof gpool[0]);
+    }
+    gpool[gpool_n].tex = t; gpool[gpool_n].fmt = fmt; gpool[gpool_n].w = w; gpool[gpool_n].h = h; gpool_n++;
+    gpool_bytes += b;
+}
+static GLuint gpool_get(GLenum fmt, int w, int h)
+{
+    for (int i = gpool_n - 1; i >= 0; i--)
+        if (gpool[i].fmt == fmt && gpool[i].w == w && gpool[i].h == h) {
+            GLuint t = gpool[i].tex;
+            gpool_bytes -= px_bytes(fmt, w, h);
+            memmove(&gpool[i], &gpool[i + 1], (size_t)(--gpool_n - i) * sizeof gpool[0]);
+            return t;
+        }
+    aq_anota('t', fmt, w, h);
+    return gpool_new(fmt, w, h);
+}
+static void rtpool_new(int w, int h, GLuint* tex, GLuint* fbo)
+{
+    glGenTextures(1, tex);
+    glBindTexture(GL_TEXTURE_2D, *tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+    glGenFramebuffers(1, fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, *fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *tex, 0);
+}
+static void rtpool_put(GLuint tex, GLuint fbo, int w, int h)
+{
+    const size_t b = px_bytes(GL_RGBA16F, w, h);
+    if (b > POOL_MAX_BYTES) { glDeleteTextures(1, &tex); glDeleteFramebuffers(1, &fbo); return; }
+    while (rtpool_n && (rtpool_n == RTPOOL || rtpool_bytes + b > POOL_MAX_BYTES)) {
+        glDeleteTextures(1, &rtpool[0].tex); glDeleteFramebuffers(1, &rtpool[0].fbo);
+        rtpool_bytes -= px_bytes(GL_RGBA16F, rtpool[0].w, rtpool[0].h);
+        memmove(&rtpool[0], &rtpool[1], (size_t)--rtpool_n * sizeof rtpool[0]);
+    }
+    rtpool[rtpool_n].tex = tex; rtpool[rtpool_n].fbo = fbo; rtpool[rtpool_n].w = w; rtpool[rtpool_n].h = h; rtpool_n++;
+    rtpool_bytes += b;
+}
+/* 1: tex/fbo vêm do estoque; 0: criados agora */
+static int rtpool_get(int w, int h, GLuint* tex, GLuint* fbo)
+{
+    for (int i = rtpool_n - 1; i >= 0; i--)
+        if (rtpool[i].w == w && rtpool[i].h == h) {
+            *tex = rtpool[i].tex; *fbo = rtpool[i].fbo;
+            rtpool_bytes -= px_bytes(GL_RGBA16F, w, h);
+            memmove(&rtpool[i], &rtpool[i + 1], (size_t)(--rtpool_n - i) * sizeof rtpool[0]);
+            return 1;
+        }
+    aq_anota('r', GL_RGBA16F, w, h);
+    rtpool_new(w, h, tex, fbo);
+    return 0;
+}
+/* tudo o que está guardado sai (mudou o tamanho dos alvos: resolução interna ou margens) */
+static void pools_esvazia(void)
+{
+    for (int i = 0; i < gpool_n; i++) glDeleteTextures(1, &gpool[i].tex);
+    for (int i = 0; i < rtpool_n; i++) { glDeleteTextures(1, &rtpool[i].tex); glDeleteFramebuffers(1, &rtpool[i].fbo); }
+    gpool_n = rtpool_n = 0; gpool_bytes = rtpool_bytes = 0;
+}
+/* durante os logos: cria o que a última sessão usou nesta resolução interna (RDA_SEM_AQUECE_GL=1: não) */
+static void pools_aquece(void)
+{
+    static int feito;
+    if (feito++ || SDL_getenv("RDA_SEM_AQUECE_GL")) return;
+    if (!aq_lido) aq_le();
+    uint64_t t0 = SDL_GetTicksNS(); int n = 0;
+    static GLuint tmp_fbo;
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glClearColor(0, 0, 0, 0);
+    for (int i = 0; i < aq_n; i++) {
+        if (aq[i].s != g_scale) continue;
+        if (aq[i].k == 'r') {
+            if (rtpool_n == RTPOOL || rtpool_bytes + px_bytes(GL_RGBA16F, aq[i].w, aq[i].h) > POOL_MAX_BYTES) continue;
+            GLuint t, f; rtpool_new(aq[i].w, aq[i].h, &t, &f);
+            glClear(GL_COLOR_BUFFER_BIT);   /* (o driver só reserva a memória no primeiro uso: que seja agora) */
+            rtpool_put(t, f, aq[i].w, aq[i].h); n++;
+        } else {
+            if (gpool_n == GPOOL || gpool_bytes + px_bytes(aq[i].fmt, aq[i].w, aq[i].h) > POOL_MAX_BYTES) continue;
+            GLuint t = gpool_new(aq[i].fmt, aq[i].w, aq[i].h);
+            if (!tmp_fbo) glGenFramebuffers(1, &tmp_fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, tmp_fbo);
+            if (aq[i].fmt == GL_RGBA16F) { glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0); glClear(GL_COLOR_BUFFER_BIT); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0); }
+            else { glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, t, 0); glDepthMask(GL_TRUE); glClear(GL_DEPTH_BUFFER_BIT); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0); }
+            gpool_put(t, aq[i].fmt, aq[i].w, aq[i].h); n++;
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    fb_forget();
+    if (n) host_log("gs: %d objetos da placa criados antes do uso (aquece_gl.txt) em %.1f ms\n", n, (SDL_GetTicksNS() - t0) / 1e6);
+}
+
 /* the depth texture for ZBP at this size, attached to fbo (bound, its colour target of the same size) */
 static void depth_for(uint32_t zbp, GLuint fbo, int pw, int ph)
 {
@@ -551,12 +715,8 @@ static void depth_for(uint32_t zbp, GLuint fbo, int pw, int ph)
     for (int i = 0; i < 8; i++)   /* a free one, else the least recently used */
         if (!dz[i].tex) { e = i; break; }
         else if (dz[i].last < dz[e].last) e = i;
-    if (dz[e].tex) { glDeleteTextures(1, &dz[e].tex); fb_forget(); }   /* (a depth of another size would cut the draws) */
-    glGenTextures(1, &dz[e].tex);
-    glBindTexture(GL_TEXTURE_2D, dz[e].tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, pw, ph, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    if (dz[e].tex) { gpool_put(dz[e].tex, GL_DEPTH_COMPONENT32F, dz[e].pw, dz[e].ph); fb_forget(); }   /* (a depth of another size would cut the draws) */
+    dz[e].tex = gpool_get(GL_DEPTH_COMPONENT32F, pw, ph);
     attach_depth(fbo, dz[e].tex);
     /* cleared to depth 0 on the GPU (was undefined), so fast_clear may clear all of it. The scissor
        and depth mask are left as gs_flush, the one caller, sets both for its draw right after;
@@ -631,9 +791,80 @@ typedef struct {
     uint32_t fbp, fbw, psm;
     int y0, y1, z;
     uint64_t revision, last_use;
+    int w, h;   /* the texture's size (reused for the next upload of the same size) */
 } ReloadImage;
 static ReloadImage reload_images[RELOAD_SLOTS];
 static uint64_t reload_use;
+
+#ifndef GL_PIXEL_UNPACK_BUFFER
+#define GL_PIXEL_UNPACK_BUFFER 0x88EC
+#endif
+/* port do Dead Aim: texturas de envio livres (RGBA16F), por tamanho: criar uma é o que custa no driver */
+static GLuint tex_pool_get(int w, int h) { return gpool_get(GL_RGBA16F, w, h); }
+static void tex_pool_put(GLuint t, int w, int h) { gpool_put(t, GL_RGBA16F, w, h); }
+
+/* port do Dead Aim: os filmes (PSS, 640x352) chegam à memória do GS já convertidos pela IPU e vão para o alvo
+   pela recarga abaixo. Em resolução interna a cópia ampliava por vizinho mais próximo: pixels duros e de
+   tamanhos desiguais (escala não inteira). Enquanto um filme toca, a ampliação é Catmull-Rom (bicúbica),
+   presa ao intervalo dos 2x2 texels vizinhos para não criar halos em volta das bordas. */
+static int filme_tocando(void)
+{
+    extern unsigned long g_vsync_count, g_ipu_csc_mb;
+    static unsigned long ult_csc, em;
+    if (g_ipu_csc_mb != ult_csc) { ult_csc = g_ipu_csc_mb; em = g_vsync_count ? g_vsync_count : 1; }
+    return em && g_vsync_count - em < 12;
+}
+static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int dy0, int dx1, int dy1)
+{
+    static GLuint prog; static GLint u_dst;
+    static int off = -1; if (off < 0) off = SDL_getenv("RDA_FILME_PIXEL") != NULL;   /* (comparação: o caminho antigo) */
+    if (off || dx1 <= dx0 || dy1 <= dy0) return 0;
+    if (!prog) {
+        static const char* fs =
+            "#version 330 core\n"
+            "uniform sampler2D u_src; uniform vec4 u_dst;\n"
+            "out vec4 o;\n"
+            "void main(){\n"
+            "  ivec2 sz = textureSize(u_src, 0);\n"
+            "  vec2 tc = (gl_FragCoord.xy - u_dst.xy) / u_dst.zw * vec2(sz);\n"
+            "  vec2 cell = tc - 0.5, i0 = floor(cell), f = cell - i0;\n"
+            "  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
+            "  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
+            "  vec4 sum = vec4(0.0), mn = vec4(1e9), mx = vec4(-1e9);\n"
+            "  for (int j = -1; j <= 2; j++) {\n"
+            "    float wy = j == -1 ? w0.y : j == 0 ? w1.y : j == 1 ? w2.y : w3.y;\n"
+            "    for (int i = -1; i <= 2; i++) {\n"
+            "      float wx = i == -1 ? w0.x : i == 0 ? w1.x : i == 1 ? w2.x : w3.x;\n"
+            "      vec4 s = texelFetch(u_src, clamp(ivec2(i0) + ivec2(i, j), ivec2(0), sz - 1), 0);\n"
+            "      sum += s * (wx * wy);\n"
+            "      if (i >= 0 && i <= 1 && j >= 0 && j <= 1) { mn = min(mn, s); mx = max(mx, s); }\n"
+            "    }\n"
+            "  }\n"
+            "  o = clamp(sum, mn, mx);\n"
+            "}\n";
+        prog = compile(present_vs, fs);
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "u_src"), 0);
+        glUniform4f(glGetUniformLocation(prog, "u_rect"), 0, 0, 1, 1);
+        u_dst = glGetUniformLocation(prog, "u_dst");
+    }
+    (void)sw; (void)sh;
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glViewport(dx0, dy0, dx1 - dx0, dy1 - dy0);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
+    clip_distances(0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glUseProgram(prog);
+    glUniform4f(u_dst, (float)dx0, (float)dy0, (float)(dx1 - dx0), (float)(dy1 - dy0));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, src);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);   /* sem mipmaps: senão a textura fica incompleta (preta) */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindVertexArray(present_vao);
+    glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
+    glBindVertexArray(vao);
+    return 1;
+}
 
 static void rt_load_rows(RenderTarget* rt, int y0, int y1)
 {
@@ -704,19 +935,49 @@ static void rt_load_rows(RenderTarget* rt, int y0, int y1)
             }
             rows_z = y0 + z;
         }
-        // Replace the upload object so prior GPU reads never block a new upload.
-        glGenTextures(1, &tmp);
-        glBindTexture(GL_TEXTURE_2D, tmp);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, buf);
+        /* port do Dead Aim: criar uma textura nova a cada recarga (glGenTextures + glTexImage2D) parava a thread
+           do desenho 2 a 9 ms no driver, até para 256x256: eram as travadas ao entrar numa área (dezenas de
+           recargas nos primeiros quadros). Agora a textura do mesmo tamanho é reaproveitada e os dados vão por um
+           buffer de pixels (PBO) renovado a cada envio: a cópia corre na placa, na ordem dos comandos, sem esperar
+           o que ainda lê a imagem anterior. RDA_RECARGA_ANTIGA=1: o caminho antigo (comparação). */
+        static int antiga = -1; if (antiga < 0) antiga = SDL_getenv("RDA_RECARGA_ANTIGA") != NULL;
+        static GLuint pbo;
+        const size_t bytes = pixels * 8;
+        if (!antiga && !pbo) glGenBuffers(1, &pbo);
+        GLuint reuse = 0;
+        if (!antiga && image && image->tex && image->w == w && image->h == h) reuse = image->tex;
+        if (antiga) {
+            glGenTextures(1, &tmp);
+            glBindTexture(GL_TEXTURE_2D, tmp);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_HALF_FLOAT, buf);
+        } else {
+            tmp = reuse;
+            if (!tmp) {
+                tmp = tex_pool_get(w, h);
+            }
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+            glBufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)bytes, NULL, GL_STREAM_DRAW);   /* renova: sem esperar o envio anterior */
+            glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, (GLsizeiptr)bytes, buf);
+            glBindTexture(GL_TEXTURE_2D, tmp);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_HALF_FLOAT, (const void*)0);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        }
         if (image) {
-            if (image->tex) glDeleteTextures(1, &image->tex);
-            *image = (ReloadImage){tmp, rt->fbp, rt->fbw, rt->psm, y0, y1, rows_want_z ? rows_z : y1, revision, 0};
+            if (image->tex && image->tex != tmp) { if (antiga) glDeleteTextures(1, &image->tex); else tex_pool_put(image->tex, image->w, image->h); }
+            *image = (ReloadImage){tmp, rt->fbp, rt->fbw, rt->psm, y0, y1, rows_want_z ? rows_z : y1, revision, 0, w, h};
         }
     }
     if (image) image->last_use = ++reload_use;
     // A partial upload can write any of these rows, including a band entirely below zrow.
     if (y1 > rt->zrow) rt->zrow = y1;
+    if (g_scale > 1.0f && filme_tocando() &&
+        amplia_bicubica(tmp, w, h, rt->fbo, (GLint)(g_margin_x * g_scale), (GLint)(y0 * g_scale), (GLint)((g_margin_x + w) * g_scale), (GLint)(y1 * g_scale))) {
+        fb_forget();
+        if (!image) { static int antiga2 = -1; if (antiga2 < 0) antiga2 = SDL_getenv("RDA_RECARGA_ANTIGA") != NULL; if (antiga2) glDeleteTextures(1, &tmp); else tex_pool_put(tmp, w, h); }
+        return;
+    }
     if (!read_fbo) glGenFramebuffers(1, &read_fbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fbo);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tmp, 0);
@@ -727,7 +988,7 @@ static void rt_load_rows(RenderTarget* rt, int y0, int y1)
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     fb_forget();
-    if (!image) glDeleteTextures(1, &tmp);
+    if (!image) { static int antiga2 = -1; if (antiga2 < 0) antiga2 = SDL_getenv("RDA_RECARGA_ANTIGA") != NULL; if (antiga2) glDeleteTextures(1, &tmp); else tex_pool_put(tmp, w, h); }
 }
 
 static RenderTarget* rt_get(uint32_t fbp, uint32_t fbw, uint32_t psm)
@@ -754,8 +1015,7 @@ static RenderTarget* rt_get(uint32_t fbp, uint32_t fbw, uint32_t psm)
             if (rts[i].used && (!oldest || rts[i].last_use < oldest->last_use))
                 oldest = &rts[i];
         resident -= (size_t)oldest->pw * oldest->ph * 8;
-        glDeleteTextures(1, &oldest->tex);
-        glDeleteFramebuffers(1, &oldest->fbo);
+        rtpool_put(oldest->tex, oldest->fbo, oldest->pw, oldest->ph);   /* (guardado: volta sem custo) */
         fb_forget();
         oldest->used = 0;
         if (!rt) rt = oldest;
@@ -769,16 +1029,14 @@ static RenderTarget* rt_get(uint32_t fbp, uint32_t fbw, uint32_t psm)
     // A single frame can touch every slot. Keep ordering within the frame so
     // alternating targets don't evict each other while older slots survive.
     rt->last_use = ++rt_use_clock;
-    glGenTextures(1, &rt->tex);
+    rtpool_get(rt->pw, rt->ph, &rt->tex, &rt->fbo);   /* port do Dead Aim: do estoque se houver (criar custa ms no driver) */
+    fb_forget();
     glBindTexture(GL_TEXTURE_2D, rt->tex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, rt->pw, rt->ph, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenFramebuffers(1, &rt->fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, rt->fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, rt->tex, 0);
     glDisable(GL_SCISSOR_TEST);   /* all of it 0 (zrow): not the last draw's scissor and FBMSK (gs_flush sets its own) */
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor(0, 0, 0, 0);
@@ -814,6 +1072,7 @@ void gs_set_scale(float scale)
     if (scale == g_scale) return;
     gs_flush();
     cpool_trim(0);
+    pools_esvazia();
     for (int i = 0; i < MAX_RT; i++) {
         RenderTarget* rt = &rts[i];
         GLuint tex, fbo;
@@ -896,6 +1155,7 @@ void gs_update_widescreen(void)
     if (m == g_margin_x) return;
     gs_flush();
     cpool_trim(0);
+    pools_esvazia();
     for (int i = 0; i < MAX_RT; i++)   /* recreated (and reloaded from GS memory) at the new width */
         if (rts[i].used) { glDeleteTextures(1, &rts[i].tex); glDeleteFramebuffers(1, &rts[i].fbo); fb_forget(); rts[i].used = 0; }
     for (int i = 0; i < 8; i++) if (dz[i].tex) { glDeleteTextures(1, &dz[i].tex); dz[i].tex = 0; }
@@ -3114,6 +3374,11 @@ static void dump_frame(int interp)
 /* ---------------- frame interpolation: render-target snapshot ---------------- */
 
 static int final_vw, final_vh, final_world;
+/* port do Dead Aim: início da área mostrada no alvo (DISPFB.DBX/DBY, em pixels do GS). O tocador de filmes
+   desenha o vídeo em x=40 (centrado em 720) e mostra a partir de x=40, y=16; sem isto o filme saía deslocado
+   para a direita e com a borda direita cortada. gs.c põe os valores antes de pedir o quadro. */
+uint32_t gsgl_disp_dbx, gsgl_disp_dby;
+static int final_dbx, final_dby;
 
 static void blit_color(GLuint src_fbo, GLuint dst_fbo, int w, int h)
 {
@@ -3621,6 +3886,7 @@ void gs_frame_executed(int interpolate, int direct_present)
         if (e && nerr++ < 10) host_log("gl error 0x%x in frames %llu..%llu\n", e, (unsigned long long)(frame_no > 63 ? frame_no - 63 : 1), (unsigned long long)frame_no + 1);
     }
     frame_no++;
+    if (frame_no == 150) pools_aquece();   /* port do Dead Aim: nos logos, com resolução e margens já definidas */
     rt = rt_find(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10);
     final_world = rt && (target_draws[rt->fbp] & DRAW_WORLD);
     disp_end = rt ? (int)(rt - rts) : -1;
@@ -3631,6 +3897,7 @@ void gs_frame_executed(int interpolate, int direct_present)
         // The bridge blits before starting the next frame. No intermediate full-size snapshot is needed.
         direct_final_fbo = rt->fbo;
         final_vw = rt->vw; final_vh = rt->vh;
+        final_dbx = (int)gsgl_disp_dbx; final_dby = (int)gsgl_disp_dby;
     } else if (rt) {
         if (start_valid && sti == fin) fin ^= 1;   /* the start image stays for the replays */
         ensure_target(&img[fin].tex, &img[fin].fbo, &img[fin].pw, &img[fin].ph, rt->pw, rt->ph);
@@ -3639,6 +3906,7 @@ void gs_frame_executed(int interpolate, int direct_present)
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         fin_fresh = 1; fin_fbp = rt->fbp; fin_fbw = rt->fbw;
         final_vw = rt->vw; final_vh = rt->vh;
+        final_dbx = (int)gsgl_disp_dbx; final_dby = (int)gsgl_disp_dby;
         img[fin].dith = scene_dith;
         if (dump_on()) { draw_display(img[fin].tex, final_vw, final_vh, img[fin].dith); dump_frame(0); }   /* RECVX_DUMP_FRAMES: the real image */
         final_dumped = 1;
@@ -3741,15 +4009,26 @@ static int scanout_edge(int w, int scale)
     return final_world && !g_margin_x && w == 640 ? 5 * scale : 0;
 }
 
-static void blit_scanout(GLuint source, GLuint dest, int x0, int w, int h, int edge)
+/* the display offset in target pixels, kept inside the target (W x H GS pixels shown from it) */
+static void disp_ofs(int W, int H, int s, int* x0, int* y0)
+{
+    int dx = final_dbx, dy = final_dby;
+    if (dx + W > final_vw - 2 * g_margin_x) dx = final_vw - 2 * g_margin_x - W;
+    if (dy + H > final_vh) dy = final_vh - H;
+    if (dx < 0) dx = 0;
+    if (dy < 0) dy = 0;
+    *x0 += dx * s; *y0 = dy * s;
+}
+
+static void blit_scanout(GLuint source, GLuint dest, int x0, int y0, int w, int h, int edge)
 {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dest);
     glDisable(GL_SCISSOR_TEST);
-    glBlitFramebuffer(x0 + edge, 0, x0 + w - edge, h, edge, 0, w - edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(x0 + edge, y0, x0 + w - edge, y0 + h, edge, 0, w - edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     if (edge) {
-        glBlitFramebuffer(x0 + 2 * edge, 0, x0 + edge, h, 0, 0, edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBlitFramebuffer(x0 + w - edge, 0, x0 + w - 2 * edge, h, w - edge, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(x0 + 2 * edge, y0, x0 + edge, y0 + h, 0, 0, edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(x0 + w - edge, y0, x0 + w - 2 * edge, y0 + h, w - edge, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -3761,13 +4040,14 @@ static void blit_scanout(GLuint source, GLuint dest, int x0, int w, int h, int e
 int gsgl_blit_final(unsigned int dst_fbo, int W, int H);
 int gsgl_le_final(uint32_t* out, int W, int H, int bgra)
 {
-    int s, x0;
+    int s, x0, y0;
     if (!final_vw || !img[fin].fbo) return 0;
     s = (int)(g_scale + 0.5f); if (s < 1) s = 1;
     x0 = (int)(g_margin_x * g_scale);
+    disp_ofs(W, H, s, &x0, &y0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, img[fin].fbo);
     glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(x0, 0, W * s, H * s, bgra ? 0x80E1 /* GL_BGRA */ : GL_RGBA, GL_UNSIGNED_BYTE, out);
+    glReadPixels(x0, y0, W * s, H * s, bgra ? 0x80E1 /* GL_BGRA */ : GL_RGBA, GL_UNSIGNED_BYTE, out);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     const int edge = scanout_edge(W, s), width = W * s;
     if (edge) {
@@ -3787,12 +4067,13 @@ int gsgl_le_final(uint32_t* out, int W, int H, int bgra)
    dst_fbo, que a janela mostra direto (contextos OpenGL compartilhados). Devolve a escala (0: sem imagem). */
 int gsgl_blit_final(unsigned int dst_fbo, int W, int H)
 {
-    int s, x0;
+    int s, x0, y0;
     GLuint source = direct_final_fbo ? direct_final_fbo : img[fin].fbo;
     if (!final_vw || !source) return 0;
     s = (int)(g_scale + 0.5f); if (s < 1) s = 1;
     x0 = (int)(g_margin_x * g_scale);
-    blit_scanout(source, dst_fbo, x0, W * s, H * s, scanout_edge(W, s));
+    disp_ofs(W, H, s, &x0, &y0);
+    blit_scanout(source, dst_fbo, x0, y0, W * s, H * s, scanout_edge(W, s));
     return s;
 }
 
@@ -3801,12 +4082,13 @@ int gsgl_blit_final(unsigned int dst_fbo, int W, int H)
 int gsgl_replay_fim(unsigned int dst_fbo, int W, int H)
 {
     RenderTarget* rt;
-    int s = (int)(g_scale + 0.5f), x0 = (int)(g_margin_x * g_scale), ok = 0;
+    int s = (int)(g_scale + 0.5f), x0 = (int)(g_margin_x * g_scale), y0 = 0, ok = 0;
     if (s < 1) s = 1;
     gs_flush();
     rt = rt_find(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10);
     if (rt) {
-        blit_scanout(rt->fbo, dst_fbo, x0, W * s, H * s, scanout_edge(W, s));
+        disp_ofs(W, H, s, &x0, &y0);
+        blit_scanout(rt->fbo, dst_fbo, x0, y0, W * s, H * s, scanout_edge(W, s));
         ok = s;
     }
     rt_restore();

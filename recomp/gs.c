@@ -1299,6 +1299,7 @@ int gs_frame_rgba(uint32_t* out, int* w, int* h)
     if (!fbw) fbw = 10;
     if (getenv("RDA_FBP")) { fbp = (uint32_t)atoi(getenv("RDA_FBP")) * 32; fbw = 10; psm = 0; dbx = dby = 0; }
     *w = W; *h = H;
+    { extern uint32_t gsgl_disp_dbx, gsgl_disp_dby; gsgl_disp_dbx = dbx; gsgl_disp_dby = dby; }   // gsgl: início da área mostrada
     if (g_gl == 1 && g_hd_quer == 2)
     {
         int hw, hh; unsigned int t = gsgl_quadro_tex(g_tex_k, W, H, (uint32_t)(dispfb & 0x1FF), fbw, psm, &hw, &hh);

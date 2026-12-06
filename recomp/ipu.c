@@ -610,6 +610,13 @@ static uint32_t ctrl_value(void)
     return (ctrl & 0x0FFFFF00u) | ifc | (ofc << 4) | (busy ? 0x80000000u : 0);
 }
 
+// traz da DMA (se ela tiver dados) até haver 32 bits depois da posição atual; 1 se há
+static int top_enche(void)
+{
+    while (ilen * 8 < ipos + 32) if (!dma4_fetch()) return 0;
+    return 1;
+}
+
 uint32_t ipu_read(uint32_t a)
 {
     tables_init();
@@ -627,8 +634,12 @@ uint32_t ipu_read(uint32_t a)
         uint32_t fp = held > 2 ? 2 : held, ifc = held - fp;
         return (uint32_t)(ipos & 0x7F) | (ifc << 8) | (fp << 16);
     }
-    case 0x30: if (pending) run_pending(); { int s = in_soft; in_soft = 1; top = peek(32); in_soft = s; } return top;
-    case 0x34: if (pending) run_pending(); return busy ? 0x80000000u : 0;
+    // IPU_TOP (64 bits): 32 bits seguintes do fluxo; o bit 63 (BUSY) diz que ainda não há 32 bits na FIFO.
+    // Com BUSY o libmpeg usa só os bits válidos (32 - BP%32) e pede mais dados. Sem ele, o fim do bloco de
+    // DMA virava zeros: um "00 00 01 | xx" partido entre dois blocos era lido como 0x00000100 (imagem) no
+    // lugar de uma fatia, e o filme parava com "slice_start_code out of range" segundos depois de começar.
+    case 0x30: if (pending) run_pending(); top_enche(); { int s = in_soft; in_soft = 1; top = peek(32); in_soft = s; } return top;
+    case 0x34: if (pending) run_pending(); return (busy || !top_enche()) ? 0x80000000u : 0;
     }
     return 0;
 }

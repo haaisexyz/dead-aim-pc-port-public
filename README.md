@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.0.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.2-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.0.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.3-alpha)**
 
-> **⚠️ ALPHA 1.0.2 — EXPECT BUGS**
+> **⚠️ ALPHA 1.0.3 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.0.2 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.0.3 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -14,14 +14,16 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.0.2
+### Installing Alpha 1.0.3
 
-1. Download [**DeadAimPort-alpha-1.0.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.2-alpha/DeadAimPort-alpha-1.0.2.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.0.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.3-alpha/DeadAimPort-alpha-1.0.3.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
 
 When you select **Prepare the game**, the launcher downloads any missing build tools from official sources (about 290 MB on first setup), verifies them with SHA-256, and builds the game locally from your ISO. Downloads require internet access. The game still reads the ISO after setup. Build tools are stored in `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+**Windows SmartScreen warning (normal):** the first time you open **Resident Evil Dead Aim.exe**, Windows will show **"Windows protected your PC"**. This is expected: the launcher is not signed with a paid code-signing certificate and is a new download, so Windows does not recognise it yet. It is not a virus detection. Click **More info → Run anyway**. Or, before extracting, right-click the ZIP → **Properties** → tick **Unblock** → **OK**. Only do this with the ZIP from this repository's releases, and compare its SHA-256 with the one in the release notes.
 
 If Microsoft Defender flags a file, keep protection enabled and leave the file quarantined. Report the filename and detection name from **Windows Security → Virus & threat protection → Protection history**.
 
@@ -61,14 +63,16 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.0.2
+### Instalação da Alpha 1.0.3
 
-1. Baixe [**DeadAimPort-alpha-1.0.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.2-alpha/DeadAimPort-alpha-1.0.2.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.0.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.3-alpha/DeadAimPort-alpha-1.0.3.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
 
 Ao clicar em **Prepare the game**, o launcher baixa as ferramentas que faltam de fontes oficiais (cerca de 290 MB na primeira preparação), verifica os arquivos por SHA-256 e compila o jogo localmente a partir da sua ISO. O download precisa de internet. O jogo continua usando a ISO depois da instalação. As ferramentas ficam em `%LOCALAPPDATA%\DeadAimPort\tools`.
+
+**Aviso do Windows SmartScreen (normal):** na primeira vez que você abrir o **Resident Evil Dead Aim.exe**, o Windows vai mostrar **"O Windows protegeu o computador"**. Isso é esperado: o launcher não tem um certificado pago de assinatura de código e é um download novo, então o Windows ainda não o reconhece. Não é uma detecção de vírus. Clique em **Mais informações → Executar assim mesmo**. Ou, antes de extrair, clique com o botão direito no ZIP → **Propriedades** → marque **Desbloquear** → **OK**. Faça isso só com o ZIP das releases deste repositório e confira o SHA-256 dele com o das notas da release.
 
 Se o Microsoft Defender sinalizar um arquivo, mantenha a proteção ativa e o arquivo em quarentena. Informe o nome do arquivo e o nome da detecção em **Segurança do Windows → Proteção contra vírus e ameaças → Histórico de proteção**.
 
