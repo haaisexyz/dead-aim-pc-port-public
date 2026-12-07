@@ -6,7 +6,7 @@
 //
 // Build (no extra dependencies, uses the C# compiler that ships with Windows):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize
-//     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
+//     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll
 //     /win32icon:launcher\app.ico /out:"Resident Evil Dead Aim.exe" launcher\Launcher.cs
 //   (or run launcher\build.cmd)
 //
@@ -31,6 +31,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using System.Xml;
 
@@ -47,19 +48,35 @@ static class Program
             Console.WriteLine(why ?? ("OK: " + Disc.Serial + " (volume " + vol + ")"));
             return why == null ? 0 : 1;
         }
-        try { SetProcessDPIAware(); } catch { }
         ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;   // TLS 1.2
+        if (args.Length == 2 && args[0] == "--check-update")
+        {   // test helper: what the launcher of the given version would offer ("alpha 1.0.3")
+            var u = ReleaseUpdate.Check(args[1]);
+            if (u == null) { Console.WriteLine("no update"); return 1; }
+            Console.WriteLine(u.Pretty + " | " + u.Headline + "\n" + u.Summary + "\n" + u.ZipUrl + " " + u.ZipSize + " sha256=" + u.ZipSha256);
+            return 0;
+        }
+        try { SetProcessDPIAware(); } catch { }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new LauncherForm());
+        Application.Run(new LauncherForm(args));
         return 0;
     }
 }
 
+// ------------------------------------------------------------------ updates
+// The launcher asks GitHub for the public releases (no token needed). A newer release with a zip
+// package can be installed from the launcher: the zip is downloaded, checked against the SHA-256
+// GitHub publishes for it, unpacked and copied over the port's files (the player's settings, saves
+// and the built game are never touched), with a backup of every replaced file so a failure puts
+// everything back. Then the new launcher starts and rebuilds the game from the player's disc.
 sealed class ReleaseUpdate
 {
-    const string Releases = "https://github.com/haaisexyz/dead-aim-pc-port-public/releases";
+    const string Repo = "haaisexyz/dead-aim-pc-port-public";
+    const string Releases = "https://github.com/" + Repo + "/releases";
+    const string Api = "https://api.github.com/repos/" + Repo + "/releases?per_page=30";
     const string TagUrl = Releases + "/tag/";
+    const string DownloadUrl = Releases + "/download/";
     static readonly Regex TagPattern = new Regex(
         @"\Av?([0-9]+\.[0-9]+\.[0-9]+)(?:-(alpha|beta|rc)(?:[.-]([0-9]+))?)?\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -68,8 +85,25 @@ sealed class ReleaseUpdate
     readonly int stage, revision;
     readonly string tag;
 
+    // from the release notes: the "# " title and the first paragraph of the English part
+    // (or the text of a <!-- launcher: ... --> comment, when the notes have one)
+    public string Headline = "", Summary = "";
+    // the zip package (null when only the release page is known)
+    public string ZipUrl, ZipSha256;
+    public long ZipSize;
+
     public string Label { get { return tag.TrimStart('v', 'V'); } }
     public string Url { get { return TagUrl + Uri.EscapeDataString(tag); } }
+    public bool CanInstall { get { return ZipUrl != null && ZipSize > 0; } }
+    // same style as the launcher's own version ("alpha 1.1.0")
+    public string Pretty
+    {
+        get
+        {
+            string[] names = { "alpha ", "beta ", "rc ", "" };
+            return names[stage] + number + (revision > 0 ? "." + revision : "");
+        }
+    }
 
     ReleaseUpdate(System.Version number, int stage, int revision, string tag)
     {
@@ -107,13 +141,17 @@ sealed class ReleaseUpdate
         return revision > other.revision;
     }
 
+    // The launcher calls the existing display/stamp format "alpha 0.0.19".
+    static ReleaseUpdate Installed(string installedVersion)
+    {
+        int space = installedVersion.IndexOf(' ');
+        return Parse(space < 0 ? installedVersion :
+            installedVersion.Substring(space + 1) + "-" + installedVersion.Substring(0, space));
+    }
+
     internal static ReleaseUpdate FindNewer(string installedVersion, Stream feed)
     {
-        // The launcher calls the existing display/stamp format "alpha 0.0.19".
-        int space = installedVersion.IndexOf(' ');
-        string installedTag = space < 0 ? installedVersion :
-            installedVersion.Substring(space + 1) + "-" + installedVersion.Substring(0, space);
-        var current = Parse(installedTag);
+        var current = Installed(installedVersion);
         if (current == null) return null;
 
         var document = new XmlDocument { XmlResolver = null };
@@ -130,11 +168,110 @@ sealed class ReleaseUpdate
             var candidate = Parse(Uri.UnescapeDataString(url.Substring(TagUrl.Length)));
             if (candidate != null && candidate.IsNewerThan(newest)) newest = candidate;
         }
+        if (newest == current) return null;
+        newest.Headline = "Version " + newest.Pretty;
+        return newest;
+    }
+
+    // the GitHub releases API: notes, the zip and its SHA-256 digest
+    static ReleaseUpdate FromApi(ReleaseUpdate current)
+    {
+        var request = (HttpWebRequest)WebRequest.Create(Api);
+        request.UserAgent = "dead-aim-pc-port-launcher";
+        request.Accept = "application/vnd.github+json";
+        request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+        request.Timeout = request.ReadWriteTimeout = 6000;
+        string json;
+        using (var response = request.GetResponse())
+        using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            json = reader.ReadToEnd();
+        var list = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 }.DeserializeObject(json) as object[];
+        if (list == null) throw new InvalidDataException("unexpected answer from GitHub");
+
+        var newest = current;
+        foreach (object item in list)
+        {
+            var release = item as Dictionary<string, object>;
+            if (release == null || Flag(release, "draft")) continue;
+            var candidate = Parse(Text(release, "tag_name"));
+            if (candidate == null || !candidate.IsNewerThan(newest)) continue;
+            candidate.ReadNotes(Text(release, "body"));
+            var assets = release.ContainsKey("assets") ? release["assets"] as object[] : null;
+            if (assets != null)
+                foreach (object a in assets)
+                {
+                    var asset = a as Dictionary<string, object>;
+                    if (asset == null) continue;
+                    string url = Text(asset, "browser_download_url"), digest = Text(asset, "digest");
+                    if (!Text(asset, "name").EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+                        !url.StartsWith(DownloadUrl, StringComparison.Ordinal)) continue;
+                    long size;
+                    try { size = Convert.ToInt64(asset["size"]); } catch { continue; }
+                    candidate.ZipUrl = url;
+                    candidate.ZipSize = size;
+                    if (digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) && digest.Length == 7 + 64)
+                        candidate.ZipSha256 = digest.Substring(7).ToLowerInvariant();
+                    break;
+                }
+            newest = candidate;
+        }
         return newest == current ? null : newest;
+    }
+
+    static string Text(Dictionary<string, object> d, string key)
+    {
+        object v; return d.TryGetValue(key, out v) && v is string ? (string)v : "";
+    }
+    static bool Flag(Dictionary<string, object> d, string key)
+    {
+        object v; return d.TryGetValue(key, out v) && v is bool && (bool)v;
+    }
+
+    void ReadNotes(string body)
+    {
+        var lines = (body ?? "").Replace("\r", "").Split('\n');
+        foreach (var l in lines)
+            if (l.StartsWith("# ")) { Headline = Clean(l.Substring(2)); break; }
+        if (Headline.Length == 0) Headline = "Version " + Pretty;
+
+        var custom = Regex.Match(body ?? "", @"<!--\s*launcher:\s*(.*?)-->", RegexOptions.Singleline);
+        if (custom.Success) { Summary = Clean(custom.Groups[1].Value); return; }
+        int start = 0;
+        for (int i = 0; i < lines.Length; i++)
+            if (lines[i].Trim().Equals("## English", StringComparison.OrdinalIgnoreCase)) { start = i + 1; break; }
+        var paragraph = new StringBuilder();
+        for (int i = start; i < lines.Length; i++)
+        {
+            string l = lines[i].Trim();
+            bool skip = l.Length == 0 || l.StartsWith(">") || l.StartsWith("#") || l.StartsWith("|") ||
+                        l.StartsWith("<") || l.StartsWith("---") || l.StartsWith("**[") || l.StartsWith("![");
+            if (skip) { if (paragraph.Length > 0) break; continue; }
+            paragraph.Append(l).Append(' ');
+        }
+        Summary = Clean(paragraph.ToString());
+    }
+
+    // markdown and emoji out (the launcher's fonts have no emoji)
+    static string Clean(string s)
+    {
+        s = Regex.Replace(s, @"!\[[^\]]*\]\([^)]*\)", "");
+        s = Regex.Replace(s, @"\[([^\]]*)\]\([^)]*\)", "$1");
+        s = s.Replace("**", "").Replace("`", "").Replace("*", "");
+        var sb = new StringBuilder();
+        foreach (char ch in s)
+        {
+            if (char.IsSurrogate(ch) || (ch >= 0xFE00 && ch <= 0xFE0F) || ch == 0x200D || (ch >= 0x2600 && ch <= 0x27BF)) continue;
+            sb.Append(ch);
+        }
+        return Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
     }
 
     internal static ReleaseUpdate Check(string installedVersion)
     {
+        var current = Installed(installedVersion);
+        if (current == null) return null;
+        try { return FromApi(current); }
+        catch (Exception) { }   // offline, rate limit or a changed API: try the feed below
         try
         {
             // The public releases feed includes published prereleases and needs no GitHub token.
@@ -151,6 +288,213 @@ sealed class ReleaseUpdate
         catch (WebException) { return null; }
         catch (IOException) { return null; }
         catch (XmlException) { return null; }
+    }
+}
+
+// Downloads and installs a release over the port's folder. Run() throws an exception whose message
+// is shown to the player; on any failure the folder is left as it was.
+sealed class Updater
+{
+    public const string LauncherName = "Resident Evil Dead Aim.exe";
+    readonly string root;
+    readonly ReleaseUpdate release;
+    readonly Func<bool> cancelled;
+    public volatile int Phase;      // 1 downloading, 2 installing
+    public volatile int Pct;
+    public volatile string Step = "";
+
+    public Updater(string root, ReleaseUpdate release, Func<bool> cancelled)
+    {
+        this.root = root; this.release = release; this.cancelled = cancelled;
+    }
+
+    string Work { get { return System.IO.Path.Combine(root, ".update"); } }
+
+    // removes what a finished update left (the old launcher is in the backup and may still be
+    // running for a moment, so this retries)
+    public static void Cleanup(string root)
+    {
+        string dir = System.IO.Path.Combine(root, ".update");
+        for (int i = 0; i < 20 && Directory.Exists(dir); i++)
+        {
+            try { Directory.Delete(dir, true); return; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            Thread.Sleep(500);
+        }
+    }
+
+    public void Run()
+    {
+        if (!release.CanInstall) throw new InvalidOperationException("This release has no package to install.");
+        Directory.CreateDirectory(Work);
+        LauncherForm.CheckSpace(root, release.ZipSize * 4 / (1 << 20) + 64);
+        Phase = 1;
+        string zip = Download();
+        Phase = 2; Pct = 0;
+        string staging = System.IO.Path.Combine(Work, "staging");
+        if (Directory.Exists(staging)) Directory.Delete(staging, true);
+        Unpack(zip, staging);
+        if (!File.Exists(System.IO.Path.Combine(staging, LauncherName)) ||
+            !File.Exists(System.IO.Path.Combine(staging, "tools", "build.py")))
+            throw new InvalidDataException("The downloaded package is incomplete. Try again later.");
+        if (Process.GetProcessesByName("rda_jogo").Length > 0)
+            throw new IOException("Close the game before updating.");
+        string buildDir = System.IO.Path.Combine(root, ".build");
+        Directory.CreateDirectory(buildDir);
+        using (LauncherForm.AcquireLock(buildDir, "launcher.lock"))
+            Install(staging, System.IO.Path.Combine(Work, "backup-" + DateTime.UtcNow.Ticks));
+        try { File.Delete(zip); Directory.Delete(staging, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        Step = "Restarting"; Pct = 100;
+    }
+
+    string Download()
+    {
+        string file = System.IO.Path.Combine(Work, "update.zip"), part = file + ".part";
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Step = "Downloading";
+                var request = (HttpWebRequest)WebRequest.Create(release.ZipUrl);
+                request.UserAgent = "dead-aim-pc-port-launcher";
+                request.AllowAutoRedirect = true;
+                request.Timeout = 20000; request.ReadWriteTimeout = 30000;
+                long got = 0, total = release.ZipSize;
+                string hex;
+                using (var response = request.GetResponse())
+                using (var source = response.GetResponseStream())
+                using (var target = File.Create(part))
+                using (var sha = SHA256.Create())
+                {
+                    var buffer = new byte[1 << 16]; int n;
+                    while ((n = source.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (cancelled()) throw new OperationCanceledException();
+                        got += n;
+                        if (got > total) throw new InvalidDataException("the package is larger than announced");
+                        target.Write(buffer, 0, n); sha.TransformBlock(buffer, 0, n, null, 0);
+                        Pct = (int)(100 * got / total);
+                        Step = "Downloading  ·  " + Mb(got) + " of " + Mb(total) + " MB";
+                    }
+                    sha.TransformFinalBlock(buffer, 0, 0);
+                    hex = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+                }
+                if (got != total) throw new IOException("the download was cut short");
+                if (release.ZipSha256 != null && hex != release.ZipSha256)
+                    throw new InvalidDataException("the package did not pass the integrity check");
+                if (File.Exists(file)) File.Delete(file);
+                File.Move(part, file);
+                return file;
+            }
+            catch (Exception e)
+            {
+                try { File.Delete(part); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                if (e is OperationCanceledException || cancelled()) throw new OperationCanceledException();
+                if (attempt >= 3) throw new Exception("Could not download the update (" + e.Message + "). Check your internet connection and try again.");
+                Step = "Connection problem, trying again (" + (attempt + 1) + " of 3)";
+                Thread.Sleep(2500);
+            }
+        }
+    }
+
+    static string Mb(long bytes) { return (bytes / 1048576.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture); }
+
+    void Unpack(string zip, string dir)
+    {
+        Step = "Unpacking";
+        string full = System.IO.Path.GetFullPath(dir) + System.IO.Path.DirectorySeparatorChar;
+        using (var z = ZipFile.OpenRead(zip))
+        {
+            int i = 0, n = Math.Max(1, z.Entries.Count);
+            foreach (var e in z.Entries)
+            {
+                i++;
+                if (cancelled()) throw new OperationCanceledException();
+                string dest = System.IO.Path.GetFullPath(System.IO.Path.Combine(dir, e.FullName));
+                if (!dest.StartsWith(full, StringComparison.OrdinalIgnoreCase)) continue;   // never outside the folder
+                if (e.FullName.EndsWith("/")) { Directory.CreateDirectory(dest); continue; }
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
+                e.ExtractToFile(dest, true);
+                Pct = 40 * i / n;
+            }
+        }
+    }
+
+    // the player's own files: never replaced by an update
+    static bool Protected(string rel)
+    {
+        rel = rel.Replace('/', '\\');
+        foreach (var d in new[] { ".build\\", ".update\\", ".git\\", "bin\\", "saves\\", "disco\\", "logs\\" })
+            if (rel.StartsWith(d, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var f in new[] { "config\\rda.ini", "config\\launcher.ini" })
+            if (rel.Equals(f, StringComparison.OrdinalIgnoreCase)) return true;
+        return rel.EndsWith(".iso", StringComparison.OrdinalIgnoreCase);
+    }
+
+    void Install(string staging, string backup)
+    {
+        Step = "Installing";
+        string full = System.IO.Path.GetFullPath(staging).TrimEnd('\\') + "\\";
+        var files = Directory.GetFiles(staging, "*", SearchOption.AllDirectories);
+        var done = new List<KeyValuePair<string, string>>();   // installed file, its backup (or null)
+        try
+        {
+            for (int i = 0; i < files.Length; i++)
+            {
+                Pct = 40 + 60 * (i + 1) / files.Length;
+                string rel = files[i].Substring(full.Length);
+                if (Protected(rel)) continue;
+                string dest = System.IO.Path.Combine(root, rel), old = null;
+                if (File.Exists(dest))
+                {
+                    if (SameContent(files[i], dest)) continue;   // untouched files keep their dates (no needless rebuild)
+                    old = System.IO.Path.Combine(backup, rel);
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(old));
+                    File.SetAttributes(dest, FileAttributes.Normal);
+                    File.Move(dest, old);   // also works for the running launcher
+                }
+                else Directory.CreateDirectory(System.IO.Path.GetDirectoryName(dest));
+                done.Add(new KeyValuePair<string, string>(dest, old));
+                File.Copy(files[i], dest);
+                // newer than anything built from the old version, so the build recompiles it
+                File.SetLastWriteTimeUtc(dest, DateTime.UtcNow);
+            }
+        }
+        catch (Exception e)
+        {
+            for (int j = done.Count - 1; j >= 0; j--)
+            {
+                try
+                {
+                    if (File.Exists(done[j].Key)) File.Delete(done[j].Key);
+                    if (done[j].Value != null) File.Move(done[j].Value, done[j].Key);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (e is UnauthorizedAccessException)
+                throw new Exception("Windows did not allow the port's folder to be changed. Move the port to a folder of your own (not Program Files) and try again.");
+            throw new Exception("The update could not be installed, nothing was changed (" + e.Message + ").");
+        }
+    }
+
+    static bool SameContent(string a, string b)
+    {
+        var fa = new FileInfo(a); var fb = new FileInfo(b);
+        if (fa.Length != fb.Length) return false;
+        using (var sa = fa.OpenRead())
+        using (var sb = new FileStream(b, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            var ba = new byte[1 << 16]; var bb = new byte[1 << 16];
+            while (true)
+            {
+                int na = sa.Read(ba, 0, ba.Length);
+                if (na == 0) return true;
+                int nb = 0; while (nb < na) { int r = sb.Read(bb, nb, na - nb); if (r <= 0) return false; nb += r; }
+                for (int i = 0; i < na; i++) if (ba[i] != bb[i]) return false;
+            }
+        }
     }
 }
 
@@ -286,8 +630,13 @@ static class Ini
 // disc has been inspected.
 class LauncherForm : Form
 {
-    const int W = 980, H = 600;
+    const int W = 980, BaseH = 600, BannerH = 104;
+    int H = BaseH;   // grows while the update banner is shown
+#if TEST_OLD_VERSION
+    const string Version = "alpha 1.0.3";   // only for testing the update flow
+#else
     const string Version = "alpha 1.1.0";
+#endif
     float k = 1f;
 
     // ticket geometry
@@ -308,11 +657,18 @@ class LauncherForm : Form
     readonly string root;
     string iso, problem, volume = "";
     volatile ReleaseUpdate update;
+    Updater updater;                 // set while an update is downloading/installing
+    volatile bool restarting;
+    string updError;                 // last update failure, shown in the banner
+    bool updLater;                   // banner folded into a footer link for this session
+    float updAt = -10;               // when the banner appeared (slide-in)
+    string updatedFrom;              // set by the previous launcher after an update
+    bool Updating { get { return updater != null || restarting; } }
 
     // building the game on this computer (first start, and quick re-optimization after playing)
     volatile bool preparing; volatile int prepPct; volatile string prepStep = "", prepNote = "";
     string prepError; Process buildProc; bool closing;
-    bool buildRequired;
+    bool buildRequired, autoPrepared;
     class Pkg { public string Name, Url, Sha256; public long Size; public Pkg(string n, string u, long z, string h) { Name = n; Url = u; Size = z; Sha256 = h; } }
     static readonly Pkg Python = new Pkg("python-3.12.10-embed-amd64.zip", "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip", 11133606, "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3");
     static readonly Pkg Rabbitizer = new Pkg("rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", "https://files.pythonhosted.org/packages/25/fa/56eb68dbd6414590d0c0e843e3fd6eac1c1d9b6ad1b1f8a78e4d82b0cd0f/rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", 125350, "3066c0484b9ea458a5b446ca41cf42b9ee9163f602a7796b699037f2aa9a8524");
@@ -335,8 +691,9 @@ class LauncherForm : Form
 
     string Serif, Type, Label;
 
-    public LauncherForm()
+    public LauncherForm(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--updated") updatedFrom = args[1];
         root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         if (string.Equals(System.IO.Path.GetFileName(root), "bin", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(System.IO.Path.GetFileName(root), "launcher", StringComparison.OrdinalIgnoreCase))
@@ -378,7 +735,77 @@ class LauncherForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        ThreadPool.QueueUserWorkItem(delegate { update = ReleaseUpdate.Check(Version); });
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Updater.Cleanup(root);
+            var found = ReleaseUpdate.Check(Version);
+            if (found == null || closing) return;
+            try { BeginInvoke((MethodInvoker)delegate { ShowUpdate(found); }); }
+            catch (InvalidOperationException) { }
+        });
+    }
+
+    // ------------------------------------------------------------------ updates
+    void ShowUpdate(ReleaseUpdate found)
+    {
+        update = found; updAt = Now; updLater = false;
+        SetHeight(BaseH + BannerH);
+    }
+
+    void SetHeight(int h)
+    {
+        if (h == H) return;
+        int dy = (int)((h - H) * k);
+        H = h;
+        if (backdrop != null) { backdrop.Dispose(); backdrop = null; }
+        if (ticket != null) { ticket.Dispose(); ticket = null; }
+        ClientSize = new Size((int)(W * k), (int)(H * k));
+        if (WindowState == FormWindowState.Normal)
+        {
+            var area = Screen.FromControl(this).WorkingArea;
+            Top = Math.Max(area.Top, Math.Min(Top - dy / 2, area.Bottom - Height));
+        }
+        Invalidate();
+    }
+
+    void StartUpdate()
+    {
+        var u = update;
+        if (u == null || Updating) return;
+        if (!u.CanInstall) { OpenUrl(u.Url); return; }
+        if (preparing || checking) return;
+        updError = null;
+        var up = new Updater(root, u, delegate { return closing; });
+        updater = up;
+        // not a background thread: closing the window never stops an installation half way
+        var t = new Thread(delegate ()
+        {
+            try
+            {
+                up.Run();
+                restarting = true;
+                if (!closing) BeginInvoke((MethodInvoker)Restart);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e) { updError = e.Message; }
+            finally { updater = null; }
+        });
+        t.Start();
+    }
+
+    void Restart()
+    {
+        string exe = System.IO.Path.Combine(root, Updater.LauncherName);
+        try
+        {
+            Process.Start(new ProcessStartInfo(exe, "--updated \"" + Version + "\"") { WorkingDirectory = root, UseShellExecute = false });
+            Close();
+        }
+        catch (Exception e)
+        {
+            restarting = false;
+            updError = "The update is installed. Please open the launcher again (" + e.Message + ").";
+        }
     }
 
     static string PickFont(params string[] names)
@@ -424,6 +851,7 @@ class LauncherForm : Form
                     Save();
                     prepError = null;
                     buildRequired = NeedsBuild();
+                    if (updatedFrom != null && buildRequired && !autoPrepared) { autoPrepared = true; Prepare(); }
                 }
             });
         });
@@ -488,7 +916,7 @@ class LauncherForm : Form
 
     void Prepare()
     {
-        if (preparing || !Ready) return;
+        if (preparing || !Ready || Updating) return;
         preparing = true; prepError = null; prepPct = 0; prepStep = "Getting ready"; prepNote = "";
         var t = new Thread(PrepareThread); t.IsBackground = true; t.Start();
     }
@@ -606,7 +1034,7 @@ class LauncherForm : Form
         }
     }
 
-    static FileStream AcquireLock(string directory, string name)
+    internal static FileStream AcquireLock(string directory, string name)
     {
         try
         {
@@ -619,7 +1047,7 @@ class LauncherForm : Form
         }
     }
 
-    static void CheckSpace(string path, long needMb)
+    internal static void CheckSpace(string path, long needMb)
     {
         if (needMb <= 0) return;
         try
@@ -764,7 +1192,7 @@ class LauncherForm : Form
             case "close": Close(); break;
             case "min": WindowState = FormWindowState.Minimized; break;
             case "main": MainAction(); break;
-            case "change": if (!checking && !preparing) ChooseIso(); break;
+            case "change": if (!checking && !preparing && !Updating) ChooseIso(); break;
             case "full": fullscreen = !fullscreen; Save(); break;
             case "wide": wide = !wide; Save(); break;
             case "hd": hdTextures = !hdTextures; Save(); break;
@@ -772,27 +1200,28 @@ class LauncherForm : Form
             case "dx12": dx12Output = true; Save(); break;
             case "dx11": dx12Output = false; Save(); break;
             case "outputsharp": outputSharpen = !outputSharpen; Save(); break;
-            case "update": OpenUpdate(); break;
+            case "update": StartUpdate(); break;
+            case "updnotes": if (update != null) OpenUrl(update.Url); break;
+            case "updlater": updLater = true; SetHeight(BaseH); break;
+            case "updshow": updLater = false; updAt = Now; SetHeight(BaseH + BannerH); break;
         }
     }
 
-    void OpenUpdate()
+    void OpenUrl(string url)
     {
-        var available = update;
-        if (available == null) return;
         try
         {
-            Process.Start(new ProcessStartInfo(available.Url) { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            MessageBox.Show(this, available.Url, "Could not open the update page", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, url, "Could not open the page", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
     void MainAction()
     {
-        if (checking || preparing) return;
+        if (checking || preparing || Updating) return;
         if (!Ready) { ChooseIso(); return; }
         bool prepareRequested = buildRequired || !File.Exists(GameExe);
         buildRequired = NeedsBuild();
@@ -1009,6 +1438,7 @@ class LauncherForm : Form
         DrawStub(g, t);
         DrawStamp(g, t);
         DrawStatus(g);
+        DrawUpdateBanner(g, t);
         Rain(g, t, true);   // a few drops in front, landing on the pass
         DrawChrome(g);
         if (dragOver) DrawDropZone(g, t);
@@ -1054,7 +1484,7 @@ class LauncherForm : Form
                 g.DrawString(i == 3 ? vals[i] : Typed(vals[i], i * 0.12f), f, b, x - 1, y);
         }
         // "select your own ISO" next to the disc line
-        if (!checking && !preparing)
+        if (!checking && !preparing && !Updating)
             TextLink(g, "change", iso == null ? "Select your ISO" : "Change ISO", sx - 26, TY + 114, true);
 
         // preferences: a three-column grid, renderer on its own row
@@ -1074,7 +1504,8 @@ class LauncherForm : Form
     {
         string s = null; Color c = Pale;
         if (!checking && iso != null && problem != null) { s = "Inspector: " + problem; c = Color.FromArgb(230, 120, 110); }
-        else if (Ready && preparing) s = prepNote;
+        else if (Ready && preparing) s = (updatedFrom != null ? "Updated to " + Version + ". " : "") + prepNote;
+        else if (updatedFrom != null && CanBoard) { s = "Updated from " + updatedFrom + " to " + Version + ". Ready to board."; c = Color.FromArgb(150, 210, 150); }
         else if (iso == null && !checking) s = "Select your own disc image, or drop the .iso file on the pass.";
         else if (CanBoard) s = "Settings are saved automatically. Press F1 in game for the full options menu.";
         else if (Ready && prepError == null) s = "Preparation builds from your disc and may download up to 290 MB of build tools.";
@@ -1087,7 +1518,7 @@ class LauncherForm : Form
     {
         var r = new RectangleF(SX + 6, TY + 74, STUB - 12, TH - 160);
         bool hot = hover == "main";
-        if (!checking && !preparing) hit["main"] = r;
+        if (!checking && !preparing && !Updating) hit["main"] = r;
         if (hot) using (var b = new SolidBrush(Color.FromArgb(26, 90, 60, 20))) g.FillRectangle(b, r);
         float cx = SX + STUB / 2;
         var c = new StringFormat { Alignment = StringAlignment.Center };
@@ -1222,17 +1653,110 @@ class LauncherForm : Form
         }
 
         var available = update;
-        if (available != null)
+        if (available != null && updLater)
         {
             using (var f = F(Label, 14f, FontStyle.Underline))
-            using (var b = new SolidBrush(hover == "update" ? Color.White : Color.FromArgb(165, 213, 248)))
+            using (var b = new SolidBrush(hover == "updshow" ? Color.White : Color.FromArgb(240, 190, 110)))
             {
-                string text = "Update available: " + available.Label + "  •  Download on GitHub";
+                string text = "Update available: " + available.Pretty + "  •  Show";
                 float y = H - 33;
                 var size = g.MeasureString(text, f);
-                hit["update"] = new RectangleF(TX, y - 2, size.Width, size.Height + 4);
+                hit["updshow"] = new RectangleF(TX, y - 2, size.Width, size.Height + 4);
                 g.DrawString(text, f, b, TX, y);
             }
+        }
+    }
+
+    // the update banner under the pass: what is new, and one button that installs it
+    void DrawUpdateBanner(Graphics g, float t)
+    {
+        var u = update;
+        if (u == null || updLater) return;
+        float a = Math.Min(1f, Math.Max(0f, (t - updAt) / 0.45f)), ease = 1 - (1 - a) * (1 - a);
+        float x = TX, w = TW, h = BannerH - 10, y = TY + TH + 38 + (1 - ease) * 22;
+        Func<int, int> A = delegate (int v) { return (int)(v * ease); };
+        var up = updater;
+        bool busy = up != null || restarting;
+        float pulse = 0.5f + 0.5f * (float)Math.Sin(t * 3.4);
+
+        // card: dark teak with a red ribbon, pulsing frame
+        using (var b = new SolidBrush(Color.FromArgb(A(246), 24, 20, 17))) g.FillRectangle(b, x, y, w, h);
+        Glow(g, x + 120, y + h / 2, 160, Color.FromArgb(A(busy ? 30 : (int)(22 + 20 * pulse)), 210, 60, 50));
+        using (var b = new SolidBrush(Color.FromArgb(A(255), StampRed))) g.FillRectangle(b, x, y, 6, h);
+        using (var p = new Pen(Color.FromArgb(A(busy ? 200 : (int)(130 + 120 * pulse)), 214, 72, 60), 1.6f)) g.DrawRectangle(p, x, y, w, h);
+
+        float lx = x + 26, bx = x + w - 252, bw = 228, by = y + 16, bh = h - 32;
+        using (var f = F(Label, 11.5f, FontStyle.Bold)) using (var b = new SolidBrush(Color.FromArgb(A(255), 236, 178, 96)))
+            Spaced(g, busy ? "UPDATING THE PORT" : "NEW VERSION AVAILABLE  ·  " + u.Pretty.ToUpperInvariant(), f, b, lx, y + 12, 2.4f);
+
+        var one = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
+        using (var f = F(Serif, 25)) using (var b = new SolidBrush(Color.FromArgb(A(255), Paper)))
+            g.DrawString(u.Headline, f, b, new RectangleF(lx, y + 28, bx - lx - 20, 34), one);
+
+        // second part: notes, progress or the error
+        string text; Color tc = Pale;
+        if (up != null) text = up.Step;
+        else if (restarting) text = "Installed. Opening the new launcher…";
+        else if (updError != null) { text = updError; tc = Color.FromArgb(240, 130, 115); }
+        else if (preparing) text = "The update can be installed when preparation has finished.";
+        else text = u.Summary.Length > 0 ? u.Summary : "A newer version of the port is ready.";
+        var two = new StringFormat { Trimming = StringTrimming.EllipsisWord };
+        using (var f = F(Label, 12.5f)) using (var b = new SolidBrush(Color.FromArgb(A(255), tc)))
+            g.DrawString(text, f, b, new RectangleF(lx, y + 60, bx - lx - 20, 32), two);
+
+        // small links on the label row
+        if (!busy)
+        {
+            float rx = bx - 22;
+            rx = BannerLink(g, "updlater", "Later", rx, y + 11, A(255));
+            BannerLink(g, "updnotes", "What's new", rx - 18, y + 11, A(255));
+        }
+
+        // the button
+        var r = new RectangleF(bx, by, bw, bh);
+        var c = new StringFormat { Alignment = StringAlignment.Center };
+        if (busy)
+        {
+            int pct = up != null ? up.Pct : 100;
+            using (var p = new Pen(Color.FromArgb(A(220), 214, 72, 60), 1.4f)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+            using (var b = new SolidBrush(Color.FromArgb(A(90), StampRed))) g.FillRectangle(b, r.X, r.Y, r.Width * pct / 100f, r.Height);
+            string big = up == null ? "RESTARTING" : (up.Phase == 1 ? "DOWNLOADING " : "INSTALLING ") + pct + "%";
+            using (var f = F(Label, 17, FontStyle.Bold)) using (var b = new SolidBrush(Color.FromArgb(A(255), Paper)))
+                g.DrawString(big, f, b, r.X + r.Width / 2, r.Y + (r.Height - 22) / 2, c);
+            // thin bar along the whole banner
+            using (var b = new SolidBrush(Color.FromArgb(A(255), 214, 72, 60))) g.FillRectangle(b, x + 6, y + h - 3, (w - 6) * pct / 100f, 3);
+        }
+        else
+        {
+            bool can = !preparing && !checking;
+            bool hot = can && hover == "update";
+            if (can) hit["update"] = r;
+            Color fill = !can ? Color.FromArgb(90, 84, 78) : hot ? Color.FromArgb(214, 52, 50) : StampRed;
+            if (can && !hot) fill = Color.FromArgb(fill.R + (int)(18 * pulse), fill.G, fill.B);
+            using (var b = new SolidBrush(Color.FromArgb(A(255), fill))) g.FillRectangle(b, r);
+            using (var p = new Pen(Color.FromArgb(A(120), 255, 220, 200), 1f)) g.DrawRectangle(p, r.X + 3, r.Y + 3, r.Width - 6, r.Height - 6);
+            string big = !u.CanInstall ? "GET THE UPDATE" : updError != null ? "TRY AGAIN" : "UPDATE NOW";
+            string small = !u.CanInstall ? "opens the download page" :
+                           (u.ZipSize / 1048576.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB  ·  keeps your saves";
+            using (var f = F(Label, 20, FontStyle.Bold)) using (var b = new SolidBrush(Color.FromArgb(A(255), Color.White)))
+                g.DrawString(big, f, b, r.X + r.Width / 2, r.Y + 7 + (hot ? -1 : 0), c);
+            using (var f = F(Label, 11)) using (var b = new SolidBrush(Color.FromArgb(A(230), 255, 226, 214)))
+                g.DrawString(small, f, b, r.X + r.Width / 2, r.Y + 35, c);
+        }
+    }
+
+    float BannerLink(Graphics g, string id, string text, float right, float y, int alpha)
+    {
+        using (var f = F(Label, 12.5f))
+        {
+            var sz = g.MeasureString(text, f);
+            float x = right - sz.Width;
+            hit[id] = new RectangleF(x, y - 2, sz.Width, sz.Height + 4);
+            bool hot = hover == id;
+            Color col = hot ? Color.White : Color.FromArgb(alpha, 190, 196, 200);
+            using (var b = new SolidBrush(col)) g.DrawString(text, f, b, x, y);
+            using (var p = new Pen(Color.FromArgb(hot ? 255 : alpha / 2, col), 1f)) g.DrawLine(p, x + 3, y + sz.Height - 2, x + sz.Width - 3, y + sz.Height - 2);
+            return x;
         }
     }
 

@@ -51,6 +51,7 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - **Analog sticks** move Bruce relative to the camera and turn the view in shoulder mode.
 - **Developer mode** (off by default, `dev_cheats=1` in `config/rda.ini`): weapons, ammo, items, teleport, untouchable, frozen enemies and more from an F1 tab.
 - Long guns stay visible while reloading. Experimental GunCon 2 over USB (off by default).
+- **One-click updates in the launcher:** when a newer version is released, a banner appears under the boarding pass with an **UPDATE NOW** button. The launcher downloads it, checks its SHA-256, installs it (your settings, saves and ISO are never touched; a failed update puts everything back) and restarts to rebuild the game.
 
 ### Highlights
 
@@ -111,6 +112,7 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - **Analógicos** movem o Bruce em relação à câmera e giram a visão no modo sobre o ombro.
 - **Modo de desenvolvedor** (desligado por padrão, `dev_cheats=1` no `config/rda.ini`): armas, munição, itens, teleporte, intocável, inimigos congelados e mais numa aba do F1.
 - As armas longas aparecem durante a recarga. GunCon 2 por USB experimental (desligada por padrão).
+- **Atualização com um clique no launcher:** quando sair uma versão nova, aparece um banner embaixo do bilhete com o botão **UPDATE NOW**. O launcher baixa, confere o SHA-256, instala (configurações, saves e ISO nunca são tocados; se falhar, tudo volta como estava) e reabre para recompilar o jogo.
 
 ### Destaques
 
