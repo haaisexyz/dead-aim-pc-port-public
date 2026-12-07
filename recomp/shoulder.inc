@@ -47,9 +47,10 @@ static const float AIM_V_FWD = 0.40f, AIM_V_SIDE = 0.32f, AIM_V_BACK = 0.25f, AI
 static float clip_natural(uint32_t clip)
 {
     switch (clip) {
-    case 2803072: return 0.62f;              // walk (also the aiming walk)
-    case 2803136: case 2803144: return 0.245f;   // combat side-steps
-    case 2803080: return 0.27f;              // backpedal
+    case 2803072: case 2804064: return 0.62f;  // walk, including the aiming walk
+    case 2803136: case 2803144:
+    case 2804136: case 2804144: return 0.245f; // combat side-steps
+    case 2803080: case 2804072: return 0.27f;  // backpedal
     }
     return 0;                                // idle, run, turns, actions: played as the game plays them
 }
@@ -265,10 +266,29 @@ static float shoulder_trace_with(Ctx* c, void (*query_fn)(Ctx*), const float ori
 }
 typedef struct { float x, y, z; } RigVector;
 typedef struct { RigVector x, y, z, t; } RigTransform;
+enum { BRUCE_JOINTS = 35, FONGLING_JOINTS = 37 };
 typedef struct {
-    RigVector bind[35];
-    RigTransform world[35];
-    int parent[35], count;
+    int count, hips, torso, neck, head, legs, weapon;
+    int r_skin, r_shoulder, r_elbow, r_wrist, l_skin, l_shoulder, l_elbow, l_wrist;
+    float world_scale;
+} RigLayout;
+static const RigLayout bruce_rig = {
+    .count=BRUCE_JOINTS, .hips=1, .torso=2, .neck=3, .head=4, .legs=26, .weapon=13,
+    .r_skin=8, .r_shoulder=9, .r_elbow=10, .r_wrist=12,
+    .l_skin=15, .l_shoulder=17, .l_elbow=18, .l_wrist=19,
+    .world_scale=260.02319f,
+};
+static const RigLayout fongling_rig = {
+    .count=FONGLING_JOINTS, .hips=12, .torso=13, .neck=14, .head=15, .legs=1, .weapon=34,
+    .r_skin=36, .r_shoulder=31, .r_elbow=32, .r_wrist=33,
+    .l_skin=29, .l_shoulder=25, .l_elbow=26, .l_wrist=27,
+    .world_scale=274.4186f,
+};
+typedef struct {
+    RigVector bind[FONGLING_JOINTS];
+    RigTransform world[FONGLING_JOINTS];
+    int parent[FONGLING_JOINTS], count;
+    const RigLayout *layout;
 } PlayerRig;
 
 static RigVector rv(float x,float y,float z) { return (RigVector){x,y,z}; }
@@ -300,7 +320,8 @@ static RigVector shoulder_target, shoulder_muzzle, shoulder_camera_ray;
 static unsigned long shoulder_muzzle_frame, shoulder_target_frame, shoulder_recoil_frame;
 static uint32_t shoulder_shot_player, shoulder_shot_weapon;
 static float shoulder_rifle_burst;
-enum { WEAPON_SHOTGUN = 1, WEAPON_MAGNUM = 4, WEAPON_GRENADE = 5, WEAPON_ASSAULT = 6 };
+enum { WEAPON_SHOTGUN = 1, WEAPON_MAGNUM = 4, WEAPON_GRENADE = 5, WEAPON_ASSAULT = 6, WEAPON_PARTICLE = 7 };
+static int shoulder_fongling(void) { return rd32(0x002DE16C)==0x002DE0BC; }
 static unsigned shoulder_weapon(void) {
     const uint32_t inventory=rd32(0x002DE16C);
     return ok_end(inventory+20) ? rd32(inventory+20) : 99;
@@ -591,12 +612,13 @@ static void shoulder_extra_pellets(Ctx *c) {
 
 static void shoulder_note_shot(Ctx *c) {
     const uint32_t caller=c->r[31].uw;
-    // Bullet raycasts carry a shot to the scene. For the launcher, use the ammo-consumption event,
-    // because the projectile aiming ray also runs while the trigger is idle.
+    // The ammo-consumption event marks a firing frame for Fongling's hitscan and projectile weapons.
+    // Bruce's launcher also uses it because its aiming ray runs even while the trigger is idle.
     if ((caller==0x22085C || caller==0x227DC0 || caller==0x227EEC) &&
         c->r[4].uw==SHOULDER_SHOT_STATE && shoulder_is_aiming()) {
         const unsigned weapon=shoulder_weapon();
-        if ((weapon==WEAPON_GRENADE)==(caller==0x22085C)) return;
+        const int uses_trigger=weapon==WEAPON_GRENADE || shoulder_fongling();
+        if (uses_trigger ? caller==0x22085C : caller!=0x22085C) return;
         const unsigned long elapsed=g_vsync_count-shoulder_recoil_frame;
         if (weapon==WEAPON_ASSAULT && shoulder_shot_weapon==weapon && shoulder_shot_player==g_jogador)
             shoulder_rifle_burst=fminf(1,0.30f+shoulder_rifle_burst*fmaxf(0,1-elapsed/22.0f));
@@ -822,7 +844,7 @@ static float shoulder_reload(void)
 // apply from the first step of the next session. Before a weapon has one, a procedural
 // stance (spine upright, shoulders bladed like the native aim) stands in. The layer eases
 // in and out, so starting, stopping and switching poses do not pop.
-typedef struct { uint32_t skeleton, weapon; RigTransform rel[35]; } AimPose;
+typedef struct { uint32_t skeleton, weapon; RigTransform rel[FONGLING_JOINTS]; } AimPose;
 enum { AIM_POSES = 24 };
 char g_aim_pose_path[512];   // win_main.c: <game>\config\aim_pose.bin
 static struct {
@@ -844,9 +866,15 @@ static void aim_pose_load(void)
     FILE* f = fopen(g_aim_pose_path, "rb");
     if (!f) return;
     uint32_t magic = 0, n = 0, size = 0;
-    if (fread(&magic, 4, 1, f) == 1 && magic == 0x31504152u && fread(&size, 4, 1, f) == 1 && size == sizeof(AimPose) &&
-        fread(&n, 4, 1, f) == 1 && n <= AIM_POSES)
-        aim_rest.n = (int)fread(aim_rest.poses, sizeof(AimPose), n, f);
+    const size_t legacy_size=sizeof(AimPose)-(FONGLING_JOINTS-BRUCE_JOINTS)*sizeof(RigTransform);
+    if (fread(&magic, 4, 1, f) == 1 && magic == 0x31504152u && fread(&size, 4, 1, f) == 1 &&
+        (size == sizeof(AimPose) || size == legacy_size) && fread(&n, 4, 1, f) == 1 && n <= AIM_POSES) {
+        for (uint32_t i=0; i<n; ++i) {
+            AimPose pose={0};
+            if (fread(&pose,size,1,f)!=1) break;
+            aim_rest.poses[aim_rest.n++]=pose;
+        }
+    }
     fclose(f);
 }
 // Saving: writing the file took up to 6 ms (create, write, close, replace), a visible hitch the first time Bruce
@@ -886,13 +914,17 @@ static int aim_pose_save(void)   // 0: a save is still being written, try again 
 }
 static RigTransform aim_hip_frame(const PlayerRig *rig)
 {
+    const RigLayout *j=rig->layout;
     const float yaw=guest_float(g_jogador+100), s=sinf(yaw), c=cosf(yaw);
-    const int hip=rig->parent[2]>=0 ? rig->parent[2] : 2;
+    const int hip=j->hips;
     return (RigTransform){rv(c,0,-s),rv(0,1,0),rv(s,0,c),r_joint(rig,hip)};
 }
 static RigVector aim_to_local(RigTransform f,RigVector v) { return rv(rv_dot(f.x,v),rv_dot(f.y,v),rv_dot(f.z,v)); }
 static RigVector aim_to_world(RigTransform f,RigVector v) { return rv_add(rv_add(rv_scale(f.x,v.x),rv_scale(f.y,v.y)),rv_scale(f.z,v.z)); }
-static RigVector aim_chest(const PlayerRig *rig) { return rv_scale(rv_add(r_joint(rig,9),r_joint(rig,17)),0.5f); }
+static RigVector aim_chest(const PlayerRig *rig) {
+    const RigLayout *j=rig->layout;
+    return rv_scale(rv_add(r_joint(rig,j->r_shoulder),r_joint(rig,j->l_shoulder)),0.5f);
+}
 // keeps the axis lengths of `base` and makes the blended basis orthogonal again
 static RigTransform aim_blend(RigTransform base,RigTransform goal,float t)
 {
@@ -907,13 +939,14 @@ static RigTransform aim_blend(RigTransform base,RigTransform goal,float t)
 }
 static void aim_upper_body(PlayerRig *rig,int busy)
 {
+    const RigLayout *j=rig->layout;
     const uint32_t p=g_jogador;
     if (!aim_rest.loaded) aim_pose_load();
     const uint32_t inventory=rd32(0x002DE16C);
     const uint32_t weapon=ok_end(inventory+20) ? rd32(inventory+20) : 0xFFFFFFFFu;
     // The stored pose is relative to the hips, so it survives room changes (new player
     // object). A different weapon or a different character skeleton needs a new one.
-    const uint32_t skeleton=(uint32_t)(int)rig->bind[12].x*31u+(uint32_t)(int)rig->bind[12].y*7u+(uint32_t)(int)rig->bind[2].z;
+    const uint32_t skeleton=(uint32_t)(int)rig->bind[j->r_wrist].x*31u+(uint32_t)(int)rig->bind[j->r_wrist].y*7u+(uint32_t)(int)rig->bind[j->torso].z;
     if (aim_rest.skeleton!=skeleton || aim_rest.weapon!=weapon) {
         aim_rest.skeleton=skeleton; aim_rest.weapon=weapon; aim_rest.still=0; aim_rest.idx=-1; aim_rest.saved=0;
         for (int i=0;i<aim_rest.n;++i) if (aim_rest.poses[i].skeleton==skeleton && aim_rest.poses[i].weapon==weapon) { aim_rest.idx=i; break; }
@@ -929,8 +962,8 @@ static void aim_upper_body(PlayerRig *rig,int busy)
         if (k<0) { k=aim_rest.n<AIM_POSES ? aim_rest.n++ : AIM_POSES-1; aim_rest.idx=k; aim_rest.saved=0; }
         AimPose *a=&aim_rest.poses[k];
         a->skeleton=skeleton; a->weapon=weapon;
-        for (int i=0;i<rig->count && i<35;++i) {
-            if (i<2 || !r_inherits(rig,i,2)) continue;
+        for (int i=0;i<rig->count;++i) {
+            if (!r_inherits(rig,i,j->torso)) continue;
             const RigTransform w=rig->world[i];
             a->rel[i]=(RigTransform){aim_to_local(f,w.x),aim_to_local(f,w.y),aim_to_local(f,w.z),aim_to_local(f,rv_sub(w.t,f.t))};
         }
@@ -938,7 +971,7 @@ static void aim_upper_body(PlayerRig *rig,int busy)
             aim_rest.saved=aim_pose_save();
             static int lg=-1; if (lg<0) lg=getenv("RDA_AIM_LOG")!=NULL;
             if (lg) {
-                const RigVector sh=aim_to_local(f,rv_sub(r_joint(rig,9),r_joint(rig,17))), up=aim_to_local(f,rv_sub(aim_chest(rig),r_joint(rig,2)));
+                const RigVector sh=aim_to_local(f,rv_sub(r_joint(rig,j->r_shoulder),r_joint(rig,j->l_shoulder))), up=aim_to_local(f,rv_sub(aim_chest(rig),r_joint(rig,j->torso)));
                 fprintf(stderr,"[aim] weapon %u: stance yaw %.3f pitch %.3f roll %.3f (saved %s)\n",weapon,atan2f(sh.z,sh.x),atan2f(up.z,-up.y),atan2f(up.x,-up.y),g_aim_pose_path);
             }
         }
@@ -951,12 +984,12 @@ static void aim_upper_body(PlayerRig *rig,int busy)
     if (w<=0 || !settled) { if (!settled) aim_rest.weight=0; return; }
     if (aim_rest.idx>=0) {
         const AimPose *a=&aim_rest.poses[aim_rest.idx];
-        for (int i=2;i<rig->count && i<35;++i) {
-            if (!r_inherits(rig,i,2)) continue;
+        for (int i=2;i<rig->count;++i) {
+            if (!r_inherits(rig,i,j->torso)) continue;
             const RigTransform r=a->rel[i];
             const RigTransform goal={aim_to_world(f,r.x),aim_to_world(f,r.y),aim_to_world(f,r.z),rv_add(f.t,aim_to_world(f,r.t))};
             RigTransform m=w>=1 ? goal : aim_blend(rig->world[i],goal,w);
-            if (i>2 && w<1) {
+            if (i!=j->torso && w<1) {
                 // Blend rotations only and place each joint from its (already blended) parent, so the
                 // bones keep their length. Blending positions bone by bone stretched the arms by up to
                 // a fifth in the step between standing and side-stepping (the "breaking" arm).
@@ -969,16 +1002,16 @@ static void aim_upper_body(PlayerRig *rig,int busy)
     }
     // no stored pose yet: stand the spine up and blade the shoulders like the native aim
     {
-        const RigVector up_now=rv_sub(aim_chest(rig),r_joint(rig,2));
+        const RigVector up_now=rv_sub(aim_chest(rig),r_joint(rig,j->torso));
         const RigVector up_goal=aim_to_world(f,rv_unit(rv(tanf(AIM_STANCE_ROLL),-1,tanf(AIM_STANCE_PITCH))));
-        r_turn_branch(rig,2,up_now,up_goal,w);
-        const RigVector sh=rv_sub(r_joint(rig,9),r_joint(rig,17));
+        r_turn_branch(rig,j->torso,up_now,up_goal,w);
+        const RigVector sh=rv_sub(r_joint(rig,j->r_shoulder),r_joint(rig,j->l_shoulder));
         const RigVector sh_flat=rv(sh.x,0,sh.z);
         const RigVector sh_goal=aim_to_world(f,rv(cosf(AIM_STANCE_YAW),0,sinf(AIM_STANCE_YAW)));
         if (rv_dot(sh_flat,sh_flat)>1e-6f) {
             const RigVector a=rv_unit(sh_flat), b=sh_goal;
             const float ang=atan2f(rv_dot(rv(0,1,0),rv_cross(a,b)),rv_dot(a,b));
-            r_rotate_branch(rig,2,rv(0,1,0),ang*w);
+            r_rotate_branch(rig,j->torso,rv(0,1,0),ang*w);
         }
     }
 }
@@ -1007,7 +1040,7 @@ static int weapon_pistol_grip(unsigned weapon_id)
     return ammo_id==0xA0 || ammo_id==0xA2 || ammo_id==0xA3;
 }
 // The aim layer passes the weapon's axes in the wrist frame and the fore-end distance to the reload.
-static struct { RigVector bore, down; float grip; unsigned weapon; int have; } long_gun;
+static struct { RigVector bore, down; float grip; unsigned weapon; const RigLayout *layout; } long_gun;
 static float r_bump(float t,float a,float b) { t=(t-a)/(b-a); return t<=0||t>=1 ? 0 : sinf(t*3.14159265f); }
 static float r_seg(float t,float a,float b) { return r_ease((t-a)/(b-a)); }
 typedef struct { RigVector bore, down, muzzle, foregrip; } AimWeaponMesh;
@@ -1017,6 +1050,27 @@ static const AimWeaponMesh aim_weapon_meshes[] = {
     [WEAPON_GRENADE] = {{-507.2f,91,-219.2f},{-144,30,323},{-3019.7f,-3417.5f,-989.5f},{-825,230,-405}},
     [WEAPON_ASSAULT] = {{-261.5f,45,-114},{-39,4.8f,92},{-3171,-3396,-1034.7f},{-1030,340,-530}},
 };
+// Fongling's meshes use joint 34 and a different bind orientation, including the four handgun variants.
+static const AimWeaponMesh fongling_weapon_meshes[] = {
+    [0]              = {{-79,0,-23},{-.27f,0,1},{-2461,-3654.5f,-583},{0,0,0}},
+    [WEAPON_SHOTGUN] = {{-114,0,-33},{-12,0,100},{-3891,-3658,-1040},{-1000,0,-590}},
+    [2]              = {{-100,0,-27},{-.27f,0,1},{-2487,-3653.2f,-560},{0,0,0}},
+    [3]              = {{-316,0,-91},{-.27f,0,1},{-2700.3f,-3647.5f,-656},{0,0,0}},
+    [WEAPON_MAGNUM]  = {{-100,0,-27},{-.27f,0,1},{-2480,-3647,-609},{0,0,0}},
+    [WEAPON_GRENADE] = {{-347,0,-93},{-.27f,0,1},{-3269.7f,-3660,-806},{-840,65,-285}},
+    [WEAPON_ASSAULT] = {{-166,0,-42},{-.27f,0,1},{-3429.3f,-3653.5f,-824},{-1020,150,-414}},
+    [WEAPON_PARTICLE]= {{-146,0,-36},{-.27f,0,1},{-3919,-3639,-1053},{-1110,165,-441}},
+};
+
+static const AimWeaponMesh *r_weapon_mesh(const PlayerRig *rig,unsigned weapon) {
+    const RigLayout *j=rig->layout;
+    if (rig->parent[j->weapon]!=j->r_wrist) return NULL;
+    if (j==&fongling_rig && weapon<sizeof fongling_weapon_meshes/sizeof *fongling_weapon_meshes)
+        return &fongling_weapon_meshes[weapon];
+    if (j==&bruce_rig && (weapon==WEAPON_SHOTGUN || weapon==WEAPON_GRENADE || weapon==WEAPON_ASSAULT))
+        return &aim_weapon_meshes[weapon];
+    return NULL;
+}
 
 typedef struct { float retract, tuck, pitch, roll, torso, pump; } AimWeaponRecoil;
 
@@ -1026,6 +1080,10 @@ static AimWeaponRecoil aim_weapon_recoil(unsigned weapon,float frame,float burst
         const float pressure=burst*(1-r_seg(frame,3,19));
         return (AimWeaponRecoil){0.28f*pulse,0.080f*pulse+0.045f*pressure,
             -0.071f*pulse-0.051f*pressure,0.014f*pulse,0.016f*pulse+0.023f*pressure,0};
+    }
+    if (weapon==WEAPON_PARTICLE) {
+        const float pulse=(0.65f+0.35f*r_seg(frame,0,4))*(1-r_seg(frame,4,22));
+        return (AimWeaponRecoil){0.62f*pulse,0.14f*pulse,-0.17f*pulse,0.025f*pulse,0.045f*pulse,0};
     }
     const int grenade=weapon==WEAPON_GRENADE;
     // The shoulder absorbs the impact first. The heavier launcher takes longer to settle.
@@ -1042,21 +1100,26 @@ static float reload_aim_weight(float t) { return r_seg(t,0,0.13f)*(1-r_seg(t,0.8
 // Where the support hand holds the weapon in the aim (set by pose_finish while the aim layer is fully on), so
 // an aimed reload starts and ends exactly there.
 static struct { RigVector world, local, fingers, palm; unsigned long frame; int have;
-                RigVector gun_at, gun_fingers, gun_palm; uint32_t gun_weapon; int gun_have; } aim_grip;
+                RigVector gun_at, gun_fingers, gun_palm; uint32_t gun_weapon; const RigLayout *layout; } aim_grip;
 // a direction into / out of a joint's own frame (unit axes: the skin matrices may carry a scale)
 static RigVector r_to_frame(RigTransform m,RigVector v) { return rv(rv_dot(rv_unit(m.x),v),rv_dot(rv_unit(m.y),v),rv_dot(rv_unit(m.z),v)); }
 static RigVector r_from_frame(RigTransform m,RigVector v) { return rv_add(rv_scale(rv_unit(m.x),v.x),rv_add(rv_scale(rv_unit(m.y),v.y),rv_scale(rv_unit(m.z),v.z))); }
+static RigVector r_mesh_axis(const PlayerRig *rig,RigVector axis) {
+    const RigLayout *j=rig->layout;
+    return r_to_frame(rig->world[j->r_wrist],r_transform(rig->world[j->weapon],rv_unit(axis)));
+}
 // The support hand in the aim, in the weapon hand's own frame (set by pose_finish while the aim is fully on).
 // An aimed reload starts and ends with the left hand there, so it rides on the weapon as it comes down to the
 // chest and goes back up. (It was a point fixed in front of the chest where the aimed weapon had been: for the
 // first and last tenth of the reload the left arm reached straight out into the air, the "stretched" arm.)
 static void aim_grip_store(const PlayerRig *rig,uint32_t weapon)
 {
-    const RigTransform h=rig->world[12];
-    aim_grip.gun_at=r_to_frame(h,rv_sub(r_joint(rig,19),r_joint(rig,12)));
-    aim_grip.gun_fingers=r_to_frame(h,rv_unit(r_transform(rig->world[19],rv(0.89f,0,-0.45f))));
-    aim_grip.gun_palm=r_to_frame(h,rv_unit(r_transform(rig->world[19],rv(0,1,0))));
-    aim_grip.gun_weapon=weapon; aim_grip.gun_have=1;
+    const RigLayout *j=rig->layout;
+    const RigTransform h=rig->world[j->r_wrist];
+    aim_grip.gun_at=r_to_frame(h,rv_sub(r_joint(rig,j->l_wrist),r_joint(rig,j->r_wrist)));
+    aim_grip.gun_fingers=r_to_frame(h,rv_unit(r_transform(rig->world[j->l_wrist],rv(0.89f,0,-0.45f))));
+    aim_grip.gun_palm=r_to_frame(h,rv_unit(r_transform(rig->world[j->l_wrist],rv(0,1,0))));
+    aim_grip.gun_weapon=weapon; aim_grip.layout=j;
 }
 // A reload target pulled softly inside the arm's reach: past 86 % of the reach the distance is eased so the
 // arm never locks fully straight (a locked arm and the shoulder skin bone turned with it read as stretched).
@@ -1070,11 +1133,12 @@ static RigVector r_soft_reach(const PlayerRig *rig,int shoulder,int elbow,int wr
 }
 static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
 {
-    if (rig->count<20 || rig->parent[10]!=9 || rig->parent[9]!=7 || rig->parent[18]!=17 || rig->parent[17]!=16) return;
+    const RigLayout *j=rig->layout;
+    if (rig->parent[j->r_elbow]!=j->r_shoulder || rig->parent[j->l_elbow]!=j->l_shoulder) return;
     RigVector up=rv(0,-1,0), down=rv(0,1,0);
     const RigTransform hips=aim_hip_frame(rig);
     RigVector fwd=rv_unit(r_rotate(hips.z,rv(0,1,0),sinf(face),cosf(face)));
-    const RigVector shoulders=rv_sub(r_joint(rig,9),r_joint(rig,17));
+    const RigVector shoulders=rv_sub(r_joint(rig,j->r_shoulder),r_joint(rig,j->l_shoulder));
     const float w=rv_length(shoulders);
     if (!(w>1.0f)) return;
     // The frame follows the hips: the shoulder line of the game's pose with the weapon down is bladed by about
@@ -1091,20 +1155,20 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
     const float weight_left=weight;
     if (weight<=0.001f) return;
 
-    const uint32_t inventory=rd32(0x002DE16C);
-    const unsigned weapon_id=ok_end(inventory+20) ? rd32(inventory+20) : 99;
-    const int handgun=weapon_pistol_grip(weapon_id) &&
-                      rig->bind[12].x==-1704 && rig->bind[12].y==-3697 && rig->bind[12].z==-149;
-    // long guns: the bore and grip the aim measured (long_gun), so the hands meet the real fore-end and receiver
-    const int long_known=!handgun && long_gun.have && long_gun.weapon==weapon_id;
-    // The shotgun is loaded shell by shell through the port under the receiver and then pumped; every other
-    // weapon changes a magazine.
-    const int shotgun=!handgun && weapon_id==WEAPON_SHOTGUN && long_known;
-    const RigVector bind_bore=rv_unit(handgun ? rv(-314,62,-153) : long_known ? long_gun.bore : rv_sub(rig->bind[13],rig->bind[12]));
-    const RigVector bind_down=r_across(handgun ? rv_cross(bind_bore,rv(-7,-36,-1)) : long_known ? long_gun.down : rv(0,1,0),bind_bore);
+    const unsigned weapon_id=shoulder_weapon();
+    const AimWeaponMesh *mesh=r_weapon_mesh(rig,weapon_id);
+    const int handgun=weapon_pistol_grip(weapon_id) && (j==&bruce_rig || weapon_id!=WEAPON_GRENADE);
+    const int particle=j==&fongling_rig && weapon_id==WEAPON_PARTICLE;
+    const int cylinder=j==&fongling_rig && weapon_id==WEAPON_GRENADE;
+    const int long_known=long_gun.layout==j && long_gun.weapon==weapon_id;
+    const int shotgun=weapon_id==WEAPON_SHOTGUN && (mesh || long_known);
+    const RigVector bind_bore=rv_unit(mesh ? r_mesh_axis(rig,mesh->bore) : handgun ? rv(-314,62,-153) :
+        long_known ? long_gun.bore : rv_sub(rig->bind[j->weapon],rig->bind[j->r_wrist]));
+    const RigVector bind_down=r_across(mesh ? r_mesh_axis(rig,mesh->down) : handgun ? rv_cross(bind_bore,rv(-7,-36,-1)) :
+        long_known ? long_gun.down : rv(0,1,0),bind_bore);
 
     // a gentle lean toward the weapon, more while reaching the pouch
-    const RigVector left_rest=r_joint(rig,19);
+    const RigVector left_rest=r_joint(rig,j->l_wrist);
     // Lowered: where the game's pose puts the left hand on the weapon, in the weapon's own frame (bore, grip
     // down, across), position and turn. The hand starts and ends there, carried along as the weapon rises.
     // Captured in the first frames of the reload and kept: later the game's own reload clip moves that hand.
@@ -1112,34 +1176,34 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
     if (t<0.06f) cup_s.have=0;
     RigVector cup_at=cup_s.at, cup_fingers=cup_s.fingers, cup_palm=cup_s.palm; int cup=!aimed && cup_s.have;
     if (!aimed && t<0.06f) {
-        const RigVector rw=r_joint(rig,12);
-        const RigVector rB=rv_unit(r_transform(rig->world[12],bind_bore));
-        const RigVector rD=r_across(r_transform(rig->world[12],bind_down),rB);
+        const RigVector rw=r_joint(rig,j->r_wrist);
+        const RigVector rB=rv_unit(r_transform(rig->world[j->r_wrist],bind_bore));
+        const RigVector rD=r_across(r_transform(rig->world[j->r_wrist],bind_down),rB);
         const RigVector rX=rv_cross(rB,rD), d=rv_sub(left_rest,rw);
         if (rv_dot(d,d)<0.81f*w*w) {   // only when the hand is on the weapon (within 0.9 shoulder widths)
             cup_at=rv(rv_dot(d,rB),rv_dot(d,rD),rv_dot(d,rX));
-            const RigVector f=rv_unit(r_transform(rig->world[19],rv(0.89f,0,-0.45f))), q=rv_unit(r_transform(rig->world[19],rv(0,1,0)));
+            const RigVector f=rv_unit(r_transform(rig->world[j->l_wrist],rv(0.89f,0,-0.45f))), q=rv_unit(r_transform(rig->world[j->l_wrist],rv(0,1,0)));
             cup_fingers=rv(rv_dot(f,rB),rv_dot(f,rD),rv_dot(f,rX)); cup_palm=rv(rv_dot(q,rB),rv_dot(q,rD),rv_dot(q,rX));
             cup=1; cup_s.at=cup_at; cup_s.fingers=cup_fingers; cup_s.palm=cup_palm; cup_s.have=1;
         }
     }
     {
-        const RigVector spine=rv_sub(aim_chest(rig),r_joint(rig,2));
+        const RigVector spine=rv_sub(aim_chest(rig),r_joint(rig,j->torso));
         // only as much as the pose underneath does not lean already (running, the clip bends him well forward)
         const float bent=rv_dot(rv_unit(spine),fwd);
         const float lean=(0.10f*weight+0.06f*r_bump(t,0.12f,0.50f))*fmaxf(0,1-bent/0.35f);
-        if (lean>0) r_turn_branch(rig,2,spine,rv_add(spine,rv_scale(fwd,rv_length(spine)*lean)),1);
+        if (lean>0) r_turn_branch(rig,j->torso,spine,rv_add(spine,rv_scale(fwd,rv_length(spine)*lean)),1);
     }
     if (!aimed) {
         // Lowered, the hands work in the torso's own frame (its up along the spine): with world up, a body bent
         // forward by the run clip left the weapon and the belt pouch out in the air in front of him, and both
         // arms reached out for them. (Aimed, the aim layer keeps the torso upright, so the frames agree.)
-        const RigVector spine_up=rv_unit(rv_sub(aim_chest(rig),r_joint(rig,2)));
+        const RigVector spine_up=rv_unit(rv_sub(aim_chest(rig),r_joint(rig,j->torso)));
         if (rv_dot(spine_up,up)>0.5f) {
             up=spine_up; down=rv_scale(up,-1);
             fwd=r_across(fwd,up);
             side=rv_unit(rv_cross(up,fwd));
-            if (rv_dot(side,rv_sub(r_joint(rig,9),r_joint(rig,17)))<0) side=rv_scale(side,-1);
+            if (rv_dot(side,rv_sub(r_joint(rig,j->r_shoulder),r_joint(rig,j->l_shoulder)))<0) side=rv_scale(side,-1);
         }
     }
     const RigVector chest=aim_chest(rig);
@@ -1147,18 +1211,19 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
         const RigVector d=rv_sub(aim_grip.world,chest);
         aim_grip.local=rv(rv_dot(d,side)/w,rv_dot(d,up)/w,rv_dot(d,fwd)/w); aim_grip.have=1;
         // and how the hand is turned there (fingers and palm axes of the bind pose), in the same frame
-        const RigVector f=rv_unit(r_transform(rig->world[19],rv(0.89f,0,-0.45f))), q=rv_unit(r_transform(rig->world[19],rv(0,1,0)));
+        const RigVector f=rv_unit(r_transform(rig->world[j->l_wrist],rv(0.89f,0,-0.45f))), q=rv_unit(r_transform(rig->world[j->l_wrist],rv(0,1,0)));
         aim_grip.fingers=rv(rv_dot(f,side),rv_dot(f,up),rv_dot(f,fwd)); aim_grip.palm=rv(rv_dot(q,side),rv_dot(q,up),rv_dot(q,fwd));
     }
-    const int gun_grip=aimed && aim_grip.gun_have && aim_grip.gun_weapon==weapon_id;   // aimed: the grip rides on the weapon
-    const int use_grip=(aimed && aim_grip.have) || cup || gun_grip;
+    const int aim_known=aim_grip.layout==j && aim_grip.gun_weapon==weapon_id;
+    const int gun_grip=aimed && aim_known;   // aimed: the grip rides on the weapon
+    const int use_grip=cup || gun_grip;
     #define AT(s,u,f) rv_add(chest,rv_add(rv_scale(side,(s)*w),rv_add(rv_scale(up,(u)*w),rv_scale(fwd,(f)*w))))
-    RigVector grip_start=aimed && aim_grip.have ? AT(aim_grip.local.x,aim_grip.local.y,aim_grip.local.z) : left_rest;
+    RigVector grip_start=gun_grip && aim_grip.have ? AT(aim_grip.local.x,aim_grip.local.y,aim_grip.local.z) : left_rest;
 
     // ---- right hand: the weapon in front of the chest ----
     // magazine: the flick that drops the old one, the push of the new one, the slide back and its slam home;
     // shotgun: the thumb pushing each shell in, the pump back and forward
-    const float drop=shotgun ? 0 : r_bump(t,0.12f,0.23f);
+    const float drop=(shotgun || particle) ? 0 : r_bump(t,0.12f,0.23f);
     const float insert=shotgun ? 0.6f*(r_bump(t,0.36f,0.42f)+r_bump(t,0.61f,0.67f)) : r_bump(t,0.49f,0.56f);
     const float rack=shotgun ? r_seg(t,0.735f,0.775f)*(1-r_seg(t,0.785f,0.825f)) : r_seg(t,0.695f,0.74f)*(1-r_seg(t,0.79f,0.81f));
     const float slam=shotgun ? r_seg(t,0.785f,0.81f)*(1-r_seg(t,0.81f,0.86f)) : r_seg(t,0.79f,0.81f)*(1-r_seg(t,0.81f,0.87f));
@@ -1181,6 +1246,7 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
     {   static int lido; if (!lido) { lido=1; const char* e=getenv("RDA_RELOAD_SG");
             if (e) sscanf(e,"%f,%f,%f,%f,%f,%f,%f,%f",&sg[0],&sg[1],&sg[2],&sg[3],&sg[4],&sg[5],&sg[6],&sg[7]); } }
     RigVector hold=handgun ? AT(0.20f,-0.74f,0.84f) : shotgun ? AT(sg[0],sg[1],sg[2]) : AT(longa[0],longa[1],longa[2]);
+    if (particle) hold=AT(0.57f,-0.87f,0.56f);
     // shotgun: for the pump the weapon comes in closer to the body (the fore-end is far out in front of the
     // grip: held out where the shells go in, the pump was beyond the left arm's reach)
     if (shotgun) hold=r_mix(hold,AT(0.22f,-0.80f,0.36f),r_seg(t,0.66f,0.73f)*(1-r_seg(t,0.86f,0.95f)));
@@ -1188,46 +1254,54 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
     const float pitch=(handgun ? 0.20f : shotgun ? sg[4] : longa[4])+0.20f*drop-0.10f*level;
     const float yaw_in=handgun ? 0.40f : shotgun ? sg[3] : longa[3];
     const RigVector bore=rv_unit(rv_add(fwd,rv_add(rv_scale(up,pitch),rv_scale(side,-yaw_in))));
-    const float cant=shotgun ? sg[5]*(1-0.75f*level) : (0.55f+0.35f*drop)*(1-0.7f*level);
+    const float cant=shotgun ? sg[5]*(1-0.75f*level) : ((cylinder ? 0.82f : 0.55f)+0.35f*drop)*(1-0.7f*level);
     const RigVector plumb=r_across(down,bore), outward=rv_cross(bore,plumb);
     RigVector gun_down=rv_unit(rv_add(rv_scale(plumb,cosf(cant)),rv_scale(outward,sinf(cant))));
     if (rv_dot(gun_down,side)>0) gun_down=rv_unit(rv_add(rv_scale(plumb,cosf(cant)),rv_scale(outward,-sinf(cant))));   // grip toward the left hand
-    hold=r_soft_reach(rig,9,10,12,hold);
-    r_aim_branch(rig,9,8,10,12,hold,rv_add(rv_scale(side,0.70f),down),weight);
-    r_hand_basis(rig,12,bind_bore,bind_down,bore,gun_down,weight);
+    hold=r_soft_reach(rig,j->r_shoulder,j->r_elbow,j->r_wrist,hold);
+    r_aim_branch(rig,j->r_shoulder,j->r_skin,j->r_elbow,j->r_wrist,hold,rv_add(rv_scale(side,0.70f),down),weight);
+    r_hand_basis(rig,j->r_wrist,bind_bore,bind_down,bore,gun_down,weight);
 
     // ---- the head follows the weapon (the clearest sign of a reload, seen from behind) ----
-    if (rig->count>4 && rig->parent[3]==2 && rig->parent[4]==3) {
+    if (rig->parent[j->neck]==j->torso && rig->parent[j->head]==j->neck) {
         const float look=0.50f*r_seg(t,0.03f,0.16f)*(1-r_seg(t,0.82f,0.97f));
-        const RigVector gun=r_point(rig->world[13],rig->bind[13]);
-        const RigVector to_gun=rv_sub(gun,r_joint(rig,4));
-        if (look>0.001f && rv_dot(to_gun,to_gun)>1) r_turn_branch(rig,3,fwd,to_gun,look);
+        const RigVector gun=r_point(rig->world[j->weapon],rig->bind[j->weapon]);
+        const RigVector to_gun=rv_sub(gun,r_joint(rig,j->head));
+        if (look>0.001f && rv_dot(to_gun,to_gun)>1) r_turn_branch(rig,j->neck,fwd,to_gun,look);
     }
     // ---- left hand: pouch, magazine well, slide ----
     if (weight_left>0.001f) {
-        const RigVector wrist=r_joint(rig,12);
-        const RigVector B=rv_unit(r_transform(rig->world[12],bind_bore));
-        const RigVector D=r_across(r_transform(rig->world[12],bind_down),B);
+        const RigVector wrist=r_joint(rig,j->r_wrist);
+        const RigVector B=rv_unit(r_transform(rig->world[j->r_wrist],bind_bore));
+        const RigVector D=r_across(r_transform(rig->world[j->r_wrist],bind_down),B);
         const RigVector U=rv_scale(D,-1);
         #define GUN(b,d) rv_add(wrist,rv_add(rv_scale(B,(b)*w),rv_scale(D,(d)*w)))
         const RigVector X=rv_cross(B,D);
         #define GUNDIR(v) rv_add(rv_scale(B,(v).x),rv_add(rv_scale(D,(v).y),rv_scale(X,(v).z)))
         if (cup) grip_start=rv_add(wrist,GUNDIR(cup_at));   // lowered: on the weapon where it is now
-        else if (gun_grip) grip_start=rv_add(wrist,r_from_frame(rig->world[12],aim_grip.gun_at));   // aimed: likewise
+        else if (gun_grip) grip_start=rv_add(wrist,r_from_frame(rig->world[j->r_wrist],aim_grip.gun_at));   // aimed: likewise
         RigVector p;
-        if (shotgun) {
+        if (particle) {
+            // The energy weapon charges in place: brace the housing and press its control with the support hand.
+            const RigVector panel=rv_sub(GUN(0.72f,0.04f),rv_scale(X,0.28f*w));
+            const RigVector start=use_grip ? grip_start : GUN(0.92f,0.22f);
+            const float brace=r_seg(t,0.12f,0.40f)*(1-r_seg(t,0.67f,0.90f));
+            p=r_mix(start,rv_add(panel,rv_scale(X,0.06f*w*r_bump(t,0.45f,0.57f))),brace);
+            p=r_soft_reach(rig,j->l_shoulder,j->l_elbow,j->l_wrist,p);
+            r_aim_branch(rig,j->l_shoulder,j->l_skin,j->l_elbow,j->l_wrist,p,rv_add(rv_scale(side,-0.55f),down),weight_left);
+            r_hand_basis(rig,j->l_wrist,rv(0.89f,0,-0.45f),rv(0,1,0),B,X,weight_left*brace);
+        } else if (shotgun) {
             // Shell by shell (2026-12-06): two trips to the shells on the front of the belt, each shell carried up
             // under the receiver and pushed into the loading port with the thumb; then the hand takes the pump and
             // racks it (back, forward) and returns to the support grip.
-            const float gl=long_gun.grip/w;   // the fore-end, in shoulder widths from the weapon hand
+            const float gl=(long_known ? long_gun.grip : rv_length(mesh->foregrip))/w;
             const RigVector gun_right=rv_unit(rv_cross(D,B));
             const RigVector port=GUN(sg[6],sg[7]), port_below=rv_add(GUN(sg[6]-0.08f,sg[7]+0.20f),rv_scale(gun_right,-0.06f*w));
             // the pump: where the aim holds it (aim_grip, kept in the weapon hand's frame), with the same turn of
             // the hand; before the weapon was ever aimed, the native fore-end point
-            const int aim_known=aim_grip.gun_have && aim_grip.gun_weapon==weapon_id;
-            RigVector pump=aim_known ? rv_add(wrist,r_from_frame(rig->world[12],aim_grip.gun_at)) : GUN(gl,0.09f);
+            RigVector pump=aim_known ? rv_add(wrist,r_from_frame(rig->world[j->r_wrist],aim_grip.gun_at)) : GUN(gl,0.09f);
             {   // still out of reach: the hand takes the pump further back (up to a third of the way to the grip)
-                const RigVector ls=r_joint(rig,17); const float reach=r_arm_reach(rig,17,18,19)*0.93f;
+                const RigVector ls=r_joint(rig,j->l_shoulder); const float reach=r_arm_reach(rig,j->l_shoulder,j->l_elbow,j->l_wrist)*0.93f;
                 float slid=0;
                 for (int k=0;k<6;++k) {
                     const float n=rv_length(rv_sub(pump,ls));
@@ -1256,14 +1330,14 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
             if (t>=0.67f) p=r_mix(port,pump,r_seg(t,0.67f,0.735f));
             if (t>=0.735f) p=r_mix(pump,pump_back,rack);   // rack: back, then forward
             if (t>=0.86f) p=r_mix(pump,start,r_seg(t,0.86f,0.94f));
-            p=r_soft_reach(rig,17,18,19,p);
-            r_aim_branch(rig,17,15,18,19,p,rv_add(rv_add(rv_scale(side,-0.55f),down),rv_scale(fwd,-0.45f)),weight_left);
+            p=r_soft_reach(rig,j->l_shoulder,j->l_elbow,j->l_wrist,p);
+            r_aim_branch(rig,j->l_shoulder,j->l_skin,j->l_elbow,j->l_wrist,p,rv_add(rv_add(rv_scale(side,-0.55f),down),rv_scale(fwd,-0.45f)),weight_left);
             {   // the palm: to the body at the belt; up under the port with a shell (fingers along the bore, the
                 // thumb pushes); up under the pump with the fingers round its right side; then the aim's grip
-                const RigVector pump_f=aim_known ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_fingers)) : rv_unit(rv_add(rv_scale(gun_right,0.75f),rv_scale(B,0.55f)));
-                const RigVector pump_p=aim_known ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_palm)) : U;
-                const RigVector grip_f=gun_grip ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_fingers)) : cup ? rv_unit(GUNDIR(cup_fingers)) : pump_f;
-                const RigVector grip_p=gun_grip ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_palm)) : cup ? rv_unit(GUNDIR(cup_palm)) : U;
+                const RigVector pump_f=aim_known ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_fingers)) : rv_unit(rv_add(rv_scale(gun_right,0.75f),rv_scale(B,0.55f)));
+                const RigVector pump_p=aim_known ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_palm)) : U;
+                const RigVector grip_f=gun_grip ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_fingers)) : cup ? rv_unit(GUNDIR(cup_fingers)) : pump_f;
+                const RigVector grip_p=gun_grip ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_palm)) : cup ? rv_unit(GUNDIR(cup_palm)) : U;
                 float carry=0;
                 for (int k=0;k<2;++k) carry=fmaxf(carry,r_seg(t,trip[k][2]+0.02f,trip[k][3])*(1-r_seg(t,trip[k][4],trip[k][4]+0.04f)));
                 const float leave=r_seg(t,0.06f,0.18f), on_pump=r_seg(t,0.67f,0.73f), back=r_seg(t,0.86f,0.94f);
@@ -1271,10 +1345,10 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
                 fingers=rv_unit(r_mix(fingers,B,carry)); palm=rv_unit(r_mix(palm,U,carry));
                 fingers=rv_unit(r_mix(fingers,pump_f,on_pump)); palm=rv_unit(r_mix(palm,pump_p,on_pump));
                 fingers=rv_unit(r_mix(fingers,grip_f,back)); palm=rv_unit(r_mix(palm,grip_p,back));
-                r_hand_basis(rig,19,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,weight_left);
+                r_hand_basis(rig,j->l_wrist,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,weight_left);
             }
         } else {
-            const RigVector magwell=handgun ? GUN(0.14f,0.30f) : GUN(0.55f,0.30f);
+            const RigVector magwell=handgun ? GUN(0.14f,0.30f) : cylinder ? GUN(0.72f,0.20f) : GUN(0.55f,0.30f);
             const RigVector below=rv_add(magwell,rv_add(rv_scale(D,0.30f*w),rv_scale(side,-0.10f*w)));
             const RigVector slide_front=handgun ? GUN(0.16f,-0.24f) : GUN(0.36f,-0.20f);
             const RigVector slide_back=rv_add(slide_front,rv_scale(B,-(handgun ? 0.26f : 0.22f)*w));
@@ -1299,16 +1373,16 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
             if (t>=0.695f) p=r_mix(slide_front,slide_back,rack);
             if (t>=0.81f) p=r_mix(slide_front,let_go,r_seg(t,0.81f,0.88f));
             // elbow down and a little back, tucked in (out to the side it flared like a chicken wing)
-            p=r_soft_reach(rig,17,18,19,p);
-            r_aim_branch(rig,17,15,18,19,p,rv_add(rv_add(rv_scale(side,-0.55f),down),rv_scale(fwd,-0.45f)),weight_left);
+            p=r_soft_reach(rig,j->l_shoulder,j->l_elbow,j->l_wrist,p);
+            r_aim_branch(rig,j->l_shoulder,j->l_skin,j->l_elbow,j->l_wrist,p,rv_add(rv_add(rv_scale(side,-0.55f),down),rv_scale(fwd,-0.45f)),weight_left);
             {   // the left hand's palm (bind: fingers along (0.89, 0, -0.45), palm toward + y): toward the body at the
                 // pouch, up under the grip with the magazine, down over the slide to rack it
                 const RigVector across=rv_unit(rv_cross(U,B));
                 RigVector fingers=down, palm=rv_scale(fwd,-1);
                 #define DIR(v) rv_add(rv_scale(side,(v).x),rv_add(rv_scale(up,(v).y),rv_scale(fwd,(v).z)))
-                const RigVector grip_fingers=cup ? rv_unit(GUNDIR(cup_fingers)) : gun_grip ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_fingers)) :
+                const RigVector grip_fingers=cup ? rv_unit(GUNDIR(cup_fingers)) : gun_grip ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_fingers)) :
                                              use_grip ? rv_unit(DIR(aim_grip.fingers)) : down,
-                                grip_palm=cup ? rv_unit(GUNDIR(cup_palm)) : gun_grip ? rv_unit(r_from_frame(rig->world[12],aim_grip.gun_palm)) :
+                                grip_palm=cup ? rv_unit(GUNDIR(cup_palm)) : gun_grip ? rv_unit(r_from_frame(rig->world[j->r_wrist],aim_grip.gun_palm)) :
                                           use_grip ? rv_unit(DIR(aim_grip.palm)) : rv_scale(fwd,-1);
                 #undef DIR
                 {   const float leave=use_grip ? r_seg(t,0.09f,0.24f) : 1;   // aimed: turn away from the grip on the way down
@@ -1320,8 +1394,8 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
                 // the pose underneath (the aim, coming back) instead of being twisted palm-out
                 if (use_grip) {   // aimed: back into the grip as it is in the aim
                     fingers=rv_unit(r_mix(fingers,grip_fingers,away)); palm=rv_unit(r_mix(palm,grip_palm,away));
-                    r_hand_basis(rig,19,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,weight_left);
-                } else r_hand_basis(rig,19,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,0.85f*weight_left*(1-away));
+                    r_hand_basis(rig,j->l_wrist,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,weight_left);
+                } else r_hand_basis(rig,j->l_wrist,rv(0.89f,0,-0.45f),rv(0,1,0),fingers,palm,0.85f*weight_left*(1-away));
             }
         }
         #undef GUN
@@ -1330,10 +1404,10 @@ static void reload_lowered(PlayerRig *rig,float t,float face,int aimed)
         if (lg && (g_vsync_count%6)==0)
         {
             #define LOC(v) rv_dot(rv_sub(v,chest),side)/w,rv_dot(rv_sub(v,chest),up)/w,rv_dot(rv_sub(v,chest),fwd)/w
-            const RigVector r12=r_joint(rig,12), l19=r_joint(rig,19), mz=r_point(rig->world[13],rig->bind[13]);
+            const RigVector r12=r_joint(rig,j->r_wrist), l19=r_joint(rig,j->l_wrist), mz=r_point(rig->world[j->weapon],rig->bind[j->weapon]);
             fprintf(stderr,"[reload] t %.2f w %.0f %s missR %.0f missL %.0f | R %.2f %.2f %.2f L %.2f %.2f %.2f j13 %.2f %.2f %.2f B %.2f %.2f %.2f hip %.2f %.2f %.2f\n",t,w,handgun?"handgun":"long",
                 rv_length(rv_sub(r12,hold)),rv_length(rv_sub(l19,p)),LOC(r12),LOC(l19),LOC(mz),
-                rv_dot(B,side),rv_dot(B,up),rv_dot(B,fwd),LOC(r_joint(rig,2)));
+                rv_dot(B,side),rv_dot(B,up),rv_dot(B,fwd),LOC(r_joint(rig,j->torso)));
             #undef LOC
         }
     }
@@ -1365,7 +1439,18 @@ static void pose_finish(Ctx *c)
     const uint32_t hdr=shoulder_pose_header;
     shoulder_pose_header=0;
     const uint32_t matrix=PLAYER_SKIN_MATRICES;
-    if (!ok_end(hdr) || rd32(hdr+36)!=35) return;
+    {   static int lg=-1; static uint32_t seen_header, seen_count; if (lg<0) lg=getenv("RDA_RIG_LOG")!=NULL;
+        if (lg && ok_end(hdr) && (hdr!=seen_header || rd32(hdr+36)!=seen_count)) {
+            const uint32_t n=rd32(hdr+36), par=hdr+rd32(hdr+52), bi=hdr+rd32(hdr+44);
+            seen_header=hdr; seen_count=n;
+            fprintf(stderr,"[rig] v%lu hdr %08x joints %u char %08x clip %u\n",g_vsync_count,hdr,n,rd32(0x2DE130+0x3C),rd32(g_jogador+5012));
+            for (uint32_t i=0;i<n && i<64 && ok_end(bi+8*i+6);++i)
+                fprintf(stderr,"[rig] j%u p%d bind %d %d %d\n",i,(int8_t)rd8(par+i),(int16_t)rd16(bi+8*i),(int16_t)rd16(bi+8*i+2),(int16_t)rd16(bi+8*i+4));
+        } }
+    if (!ok_end(hdr)) return;
+    const uint32_t count=rd32(hdr+36);
+    const RigLayout *j=count==BRUCE_JOINTS ? &bruce_rig : count==FONGLING_JOINTS ? &fongling_rig : NULL;
+    if (!j) return;
     const unsigned mode = rd32(g_jogador+5208);
     const int moving = locomotion.player == g_jogador && g_vsync_count-locomotion.frame <= 2;
     const float face = moving ? locomotion.pose_yaw : 0;
@@ -1373,9 +1458,10 @@ static void pose_finish(Ctx *c)
     static int ossos=-1; if (ossos<0) ossos=getenv("RDA_OSSOS")!=NULL;   // diagnostic: joints per frame (ossos_grava)
     if (mode == 0 && face == 0 && reload_lowered_t < 0 && !ossos) return;
     const uint32_t parents=hdr+rd32(hdr+52), bind=hdr+rd32(hdr+44);
-    if (!ok_end(parents+34) || !ok_end(bind+35*8)) return;
+    if (!ok_end(parents+count-1) || !ok_end(bind+count*8-1)) return;
     PlayerRig rig;
-    rig.count=35;
+    rig.layout=j;
+    rig.count=j->count;
     for (int i=0;i<rig.count;++i) {
         const uint32_t m=matrix+64*i;
         rig.world[i]=(RigTransform){rig_vector(m),rig_vector(m+16),rig_vector(m+32),rig_vector(m+48)};
@@ -1393,13 +1479,13 @@ static void pose_finish(Ctx *c)
         for (int i=0;i<rig.count;++i) write_rig_bone(&rig,i);
         return;
     }
-    if (rig.parent[10]!=9 || rig.parent[9]!=7 || rig.parent[18]!=17 || rig.parent[17]!=16) return;
+    if (rig.parent[j->r_elbow]!=j->r_shoulder || rig.parent[j->l_elbow]!=j->l_shoulder) return;
     // aiming diagonals: the pelvis and legs (joint 26 and below) turn toward the step, the torso keeps the aim
-    const int legs_turned = moving && locomotion.legs_yaw != 0 && rig.count > 32 && rig.parent[26] == 0;
-    if (legs_turned) r_rotate_branch(&rig,26,rv(0,1,0),locomotion.legs_yaw);
+    const int legs_turned = moving && locomotion.legs_yaw != 0 && rig.count > 32 && rig.parent[j->legs] == 0;
+    if (legs_turned) r_rotate_branch(&rig,j->legs,rv(0,1,0),locomotion.legs_yaw);
     const RigVector right=view_right();
     const RigVector direction=g_vsync_count-shoulder_target_frame<=1 && g_vsync_count>2 ? shoulder_camera_ray : view_forward();
-    const float size=260.02319f;
+    const float size=j->world_scale;
     // Reload: the game's own reload animation (magazine out, a new one from the belt, slide) plays instead of
     // the aim layer, which eases out over the first tenth of the reload and back in over its last fifth. The
     // aim layer over it lowered the pistol to the chest with the support hand hanging open (no magazine).
@@ -1418,7 +1504,7 @@ static void pose_finish(Ctx *c)
         if (port_reload>=0) { aim_upper_body(&rig,1); reload_lowered(&rig,port_reload,0,1); }
         if (pose_giro_teste(&rig)) return;
         for (int i=0;i<rig.count;++i)
-            if ((port_reload>=0 && r_inherits(&rig,i,2)) || (legs_turned && r_inherits(&rig,i,26))) write_rig_bone(&rig,i);
+            if ((port_reload>=0 && r_inherits(&rig,i,j->torso)) || (legs_turned && r_inherits(&rig,i,j->legs))) write_rig_bone(&rig,i);
         if (ossos) ossos_grava(&rig,mode);
         if (reload_now>0 || port_reload>=0) shoulder_laser_clear();
         return;
@@ -1427,9 +1513,10 @@ static void pose_finish(Ctx *c)
     const int shotgun=weapon_id==WEAPON_SHOTGUN;
     const int assault=weapon_id==WEAPON_ASSAULT;
     const int grenade=weapon_id==WEAPON_GRENADE;
-    const AimWeaponMesh *mesh=(shotgun || assault || grenade) && rig.parent[13]==12 &&
-        rig.bind[13].x==-1953 && rig.bind[13].y==-3598 && rig.bind[13].z==-354 ? &aim_weapon_meshes[weapon_id] : NULL;
-    const int custom_recoil=shotgun || assault || grenade;
+    const AimWeaponMesh *mesh=r_weapon_mesh(&rig,weapon_id);
+    const int fongling_shotgun=shotgun && j==&fongling_rig && mesh;
+    const int particle=j==&fongling_rig && weapon_id==WEAPON_PARTICLE;
+    const int custom_recoil=shotgun || assault || grenade || particle;
     const unsigned long shot_age=g_vsync_count-shoulder_recoil_frame;
     const int shot_active=shoulder_recoil_frame && shoulder_shot_player==g_jogador && shoulder_shot_weapon==weapon_id;
     const float recoil=shot_active && shot_age<10 ? 1-r_ease(shot_age/10.0f) : 0;
@@ -1457,25 +1544,24 @@ static void pose_finish(Ctx *c)
             fprintf(stderr,"[posedump] dir %.3f %.3f %.3f\n",d.x,d.y,d.z);
         }
         if (semik) {
-            for (int i=0;i<rig.count;++i) if (r_inherits(&rig,i,2) || (legs_turned && r_inherits(&rig,i,26))) write_rig_bone(&rig,i);
+            for (int i=0;i<rig.count;++i) if (r_inherits(&rig,i,j->torso) || (legs_turned && r_inherits(&rig,i,j->legs))) write_rig_bone(&rig,i);
             shoulder_laser_clear();
             return;
         }
     }
     const int launcher=grenade && mesh;
-    const int handgun=!launcher && weapon_pistol_grip(weapon_id) &&
-                      rig.bind[12].x==-1704 && rig.bind[12].y==-3697 && rig.bind[12].z==-149;
+    const int handgun=!launcher && weapon_pistol_grip(weapon_id);
     const RigVector upright=rv(direction.x,0,direction.z);
     const RigVector down=r_across(rv(0,1,0),direction);
     const float lean = moving ? locomotion.combat_lean : 0;
-    if (lean != 0) r_rotate_branch(&rig,2,rv_unit(upright),lean*amount*0.065f);
-    r_turn_branch(&rig,2,upright,direction,amount*0.43f);
+    if (lean != 0) r_rotate_branch(&rig,j->torso,rv_unit(upright),lean*amount*0.065f);
+    r_turn_branch(&rig,j->torso,upright,direction,amount*0.43f);
     // The stored aim supplies the support wrist's position and orientation relative to the weapon hand.
     int native_grip=0; RigVector grip_d=rv(0,0,0), grip_z=rv(0,0,1), grip_y=rv(0,1,0), grip_down=rv(0,1,0);
     if (!handgun && aim_rest.idx>=0 && rig.count>19) {
         const AimPose *a=&aim_rest.poses[aim_rest.idx];
-        const RigTransform h=a->rel[12], s=a->rel[19];
-        const RigVector p12=rv_add(h.t,r_transform(h,rig.bind[12])), p19=rv_add(s.t,r_transform(s,rig.bind[19]));
+        const RigTransform h=a->rel[j->r_wrist], s=a->rel[j->l_wrist];
+        const RigVector p12=rv_add(h.t,r_transform(h,rig.bind[j->r_wrist])), p19=rv_add(s.t,r_transform(s,rig.bind[j->l_wrist]));
         const RigVector d=rv_sub(p19,p12);
         const float lx=rv_dot(h.x,h.x), ly=rv_dot(h.y,h.y), lz=rv_dot(h.z,h.z);
         if (lx>1e-6f && ly>1e-6f && lz>1e-6f && rv_dot(d,d)>size*size*0.25f) {
@@ -1498,46 +1584,48 @@ static void pose_finish(Ctx *c)
     static float sh_cfg[8]={0.62f,0.16f,-0.02f,0.56f,0.10f,0.14f,-0.09f,0.02f};
     {   static int lido; if (!lido) { lido=1; const char* e=getenv("RDA_OMBRO");
             if (e) sscanf(e,"%f,%f,%f,%f,%f,%f,%f,%f",&sh_cfg[0],&sh_cfg[1],&sh_cfg[2],&sh_cfg[3],&sh_cfg[4],&sh_cfg[5],&sh_cfg[6],&sh_cfg[7]); } }
-    const int shouldered=(shotgun || assault || launcher) && rig.parent[3]==2 && rig.parent[4]==3;
+    const int shouldered=(shotgun || assault || launcher) && rig.parent[j->neck]==j->torso && rig.parent[j->head]==j->neck;
     if (shouldered) {
         const RigVector fwd_flat=rv_unit(upright);
         RigVector right_flat=rv_unit(rv(right.x,0,right.z));
-        const RigVector line=rv_sub(r_joint(&rig,9),r_joint(&rig,17));
+        const RigVector line=rv_sub(r_joint(&rig,j->r_shoulder),r_joint(&rig,j->l_shoulder));
         const RigVector line_flat=rv(line.x,0,line.z);
         if (rv_dot(line_flat,line_flat)>1e-6f) {
             const RigVector a=rv_unit(line_flat);
-            const float blade=launcher ? 0.43f : sh_cfg[0];
+            const float blade=launcher ? 0.43f : fongling_shotgun ? 0.46f : sh_cfg[0];
             const RigVector b=rv_unit(rv_sub(rv_scale(right_flat,cosf(blade)),rv_scale(fwd_flat,sinf(blade))));
             const float ang=atan2f(rv_dot(rv(0,1,0),rv_cross(a,b)),rv_dot(a,b));
-            const RigVector look=rv_sub(r_joint(&rig,4),r_joint(&rig,3));
-            r_rotate_branch(&rig,2,rv(0,1,0),ang*amount);
+            const RigVector look=rv_sub(r_joint(&rig,j->head),r_joint(&rig,j->neck));
+            r_rotate_branch(&rig,j->torso,rv(0,1,0),ang*amount);
             // the head turned with the shoulders: back onto the aim, with its own tilt toward the stock
-            const RigVector look_now=rv_sub(r_joint(&rig,4),r_joint(&rig,3));
-            r_turn_branch(&rig,3,look_now,look,amount);
+            const RigVector look_now=rv_sub(r_joint(&rig,j->head),r_joint(&rig,j->neck));
+            r_turn_branch(&rig,j->neck,look_now,look,amount);
         }
-        r_rotate_branch(&rig,3,rv_unit(upright),(launcher ? 0.07f : sh_cfg[5])*amount);
+        r_rotate_branch(&rig,j->neck,rv_unit(upright),(launcher ? 0.07f : sh_cfg[5])*amount);
     }
-    if (shouldered && cycling) {
+    if ((shouldered || particle) && cycling) {
         const RigVector axis=rv_cross(down,direction);
         const float tilt=cycle.torso*amount;
-        r_rotate_branch(&rig,2,axis,tilt);
-        r_rotate_branch(&rig,3,axis,-0.75f*tilt);
+        r_rotate_branch(&rig,j->torso,axis,tilt);
+        r_rotate_branch(&rig,j->neck,axis,-0.75f*tilt);
     }
-    const RigVector right_shoulder=r_joint(&rig,9), left_shoulder=r_joint(&rig,17);
+    const RigVector right_shoulder=r_joint(&rig,j->r_shoulder), left_shoulder=r_joint(&rig,j->l_shoulder);
     const float shoulder_w=rv_length(rv_sub(right_shoulder,left_shoulder));
     const RigVector grip_base=rv_add(right_shoulder,rv_scale(rv_add(rv_scale(right,-0.50f),
                               rv_scale(down,0.20f+0.65f*lower)),size));
     // Include the animated weapon joint when translating its measured axes into wrist space.
-    if (mesh && (!native_grip || launcher)) grip_d=mesh->foregrip;
-    const int foregrip=native_grip || mesh;
-    const RigVector bind_bore=rv_unit(handgun ? rv(-314,62,-153) : mesh ?
-        r_to_frame(rig.world[12],r_transform(rig.world[13],rv_unit(mesh->bore))) :
-        native_grip ? grip_d : rv_sub(rig.bind[13],rig.bind[12]));
-    const RigVector bind_down=r_across(handgun ? rv_cross(bind_bore,rv(-7,-36,-1)) : mesh ?
-        r_to_frame(rig.world[12],r_transform(rig.world[13],mesh->down)) :
+    if (fongling_shotgun) {
+        // The native low-ready wrist folds behind her torso when raised. Place it below the pump's near edge.
+        const RigVector pump_wrist=r_point(rig.world[j->weapon],rv(-3118,-3689,-522));
+        grip_d=r_to_frame(rig.world[j->r_wrist],rv_sub(pump_wrist,r_joint(&rig,j->r_wrist)));
+    } else if (!handgun && mesh && (!native_grip || launcher)) grip_d=mesh->foregrip;
+    const int foregrip=native_grip || (!handgun && mesh);
+    const RigVector bind_bore=rv_unit(mesh ? r_mesh_axis(&rig,mesh->bore) : handgun ? rv(-314,62,-153) :
+        native_grip ? grip_d : rv_sub(rig.bind[j->weapon],rig.bind[j->r_wrist]));
+    const RigVector bind_down=r_across(mesh ? r_mesh_axis(&rig,mesh->down) : handgun ? rv_cross(bind_bore,rv(-7,-36,-1)) :
         native_grip ? grip_down : rv(0,1,0),bind_bore);
     const RigVector bind_right=rv_cross(bind_down,bind_bore);
-    if (foregrip) { long_gun.bore=bind_bore; long_gun.down=bind_down; long_gun.grip=rv_length(grip_d); long_gun.weapon=weapon_id; long_gun.have=1; }
+    if (foregrip) { long_gun.bore=bind_bore; long_gun.down=bind_down; long_gun.grip=rv_length(grip_d); long_gun.weapon=weapon_id; long_gun.layout=j; }
     // Where the laser starts. The Silencer Handgun (slot 3): the end of the silencer, about as long again as the
     // pistol; the Magnum (slot 4): its longer barrel. Long guns: the end of the barrel, measured along the bore
     // from the weapon hand in multiples of the hand-to-fore-end distance (RDA_CANO="k,height" tests).
@@ -1545,17 +1633,17 @@ static void pose_finish(Ctx *c)
     {   static int lido; if (!lido) { lido=1; const char* e=getenv("RDA_CANO"); if (e) sscanf(e,"%f,%f",&cano[0],&cano[1]); } }
     const RigVector muzzle_bind=mesh ? mesh->muzzle :
         handgun ? rv_add(rv(-2217,-3541,-622),rv_scale(bind_bore,weapon_id==3 ? 640.0f : weapon_id==WEAPON_MAGNUM ? 170.0f : 0.0f)) :
-        native_grip ? rv_add(rig.bind[12],rv_add(rv_scale(bind_bore,cano[0]*rv_length(grip_d)),rv_scale(bind_down,-cano[1]))) :
-        rv_add(rig.bind[13],rv_scale(rv_add(rv_scale(bind_right,0.64f),
+        native_grip ? rv_add(rig.bind[j->r_wrist],rv_add(rv_scale(bind_bore,cano[0]*rv_length(grip_d)),rv_scale(bind_down,-cano[1]))) :
+        rv_add(rig.bind[j->weapon],rv_scale(rv_add(rv_scale(bind_right,0.64f),
                        rv_add(rv_scale(bind_down,-0.33f),rv_scale(bind_bore,0.75f))),size));
-    const RigVector muzzle_offset=rv_scale(mesh ? r_to_frame(rig.world[12],
-        rv_sub(r_point(rig.world[13],muzzle_bind),r_joint(&rig,12))) : rv_sub(muzzle_bind,rig.bind[12]),1/size);
+    const RigVector muzzle_offset=rv_scale(mesh ? r_to_frame(rig.world[j->r_wrist],
+        rv_sub(r_point(rig.world[j->weapon],muzzle_bind),r_joint(&rig,j->r_wrist))) : rv_sub(muzzle_bind,rig.bind[j->r_wrist]),1/size);
     const RigVector aim_offset=rv(rv_dot(muzzle_offset,bind_right),rv_dot(muzzle_offset,bind_down),
         mesh ? rv_dot(muzzle_offset,bind_bore) : 0);
     const RigVector support_grip=handgun ? rv(-0.71f,-0.35f,0.03f) : rv(-0.82f,0.75f,0.13f);
     const RigVector support_local=rv_add(support_grip,rv_scale(rv(-0.65f,1.35f,-0.85f),release));
-    const float right_range=r_arm_reach(&rig,9,10,12)*0.95f;
-    const float left_range=r_arm_reach(&rig,17,18,19)*0.96f;
+    const float right_range=r_arm_reach(&rig,j->r_shoulder,j->r_elbow,j->r_wrist)*0.95f;
+    const float left_range=r_arm_reach(&rig,j->l_shoulder,j->l_elbow,j->l_wrist)*0.96f;
     // The Magnum kicks harder than the 9 mm: more muzzle flip and the arms give more.
     const int magnum=handgun && weapon_id==WEAPON_MAGNUM;
     const float max_travel=r_wrist_travel(grip_base,right_shoulder,direction,right_range);
@@ -1573,32 +1661,40 @@ static void pose_finish(Ctx *c)
     if (shouldered && shoulder_w>1) {
         // the stock in the shoulder pocket (a little inside the joint and below it); the kick pushes the
         // shoulder back
-        const RigVector pocket=rv_add(right_shoulder,rv_add(rv_scale(right,-sh_cfg[1]*shoulder_w),rv_scale(down,sh_cfg[2]*shoulder_w)));
+        const float inward=fongling_shotgun ? 0.04f : sh_cfg[1];
+        const RigVector pocket=rv_add(right_shoulder,rv_add(rv_scale(right,-inward*shoulder_w),rv_scale(down,sh_cfg[2]*shoulder_w)));
         const float reach=launcher ? 0.63f : sh_cfg[3];
-        const float drop=launcher ? 0.26f : sh_cfg[4];
+        const float drop=launcher ? 0.26f : fongling_shotgun ? 0.19f : sh_cfg[4];
         desired=rv_add(pocket,rv_add(rv_scale(direction,(reach-cycle.tuck)*shoulder_w),rv_scale(down,drop*shoulder_w)));
-        desired=r_soft_reach(&rig,9,10,12,desired);
+        desired=r_soft_reach(&rig,j->r_shoulder,j->r_elbow,j->r_wrist,desired);
         right_pole=rv_add(rv_scale(right,0.60f),rv_scale(down,0.80f));   // elbow out and down (not a chicken wing)
+    }
+    if (particle) {
+        // Its large receiver needs clearance beside the head and the camera.
+        const RigVector clearance=rv_add(rv_scale(right,0.28f*shoulder_w),rv_scale(down,0.34f*shoulder_w));
+        desired=r_soft_reach(&rig,j->r_shoulder,j->r_elbow,j->r_wrist,rv_add(desired,clearance));
     }
     {   static int lg=-1; if (lg<0) lg=getenv("RDA_ARM_LOG")!=NULL;
         if (lg && (g_vsync_count%10)==0) fprintf(stderr,"[arm] mode %u lean %.3f max %.1f travel %.1f retract %.1f aimw %.2f sh %.0f,%.0f,%.0f lsh %.0f,%.0f,%.0f\n",
             mode,lean,max_travel,travel,retract,aim_rest.weight,right_shoulder.x,right_shoulder.y,right_shoulder.z,left_shoulder.x,left_shoulder.y,left_shoulder.z); }
-    r_aim_branch(&rig,9,8,10,12,desired,right_pole,amount);
+    r_aim_branch(&rig,j->r_shoulder,j->r_skin,j->r_elbow,j->r_wrist,desired,right_pole,amount);
 
-    const RigVector dominant=r_joint(&rig,12);
+    const RigVector dominant=r_joint(&rig,j->r_wrist);
     const RigTransform weapon=r_weapon_aim(rv_scale(dominant,1/size),direction,aim_offset,pitch,roll);
-    r_hand_basis(&rig,12,bind_bore,bind_down,weapon.z,weapon.y,amount);
+    r_hand_basis(&rig,j->r_wrist,bind_bore,bind_down,weapon.z,weapon.y,amount);
 
     // Solve both arms around the same grip. Only the support hand releases during a reload.
     RigVector support=foregrip ?
-        rv_add(rv_add(dominant,r_transform(rig.world[12],grip_d)),rv_scale(r_transform(weapon,rv_scale(rv(-0.65f,1.35f,-0.85f),release)),size)) :
+        rv_add(rv_add(dominant,r_transform(rig.world[j->r_wrist],grip_d)),rv_scale(r_transform(weapon,rv_scale(rv(-0.65f,1.35f,-0.85f),release)),size)) :
         rv_add(dominant,rv_scale(r_transform(weapon,support_local),size));
     if (shouldered && foregrip) {
-        const RigVector bore=mesh ? rv_unit(r_transform(rig.world[13],mesh->bore)) : rv_unit(rv_sub(support,dominant));
+        const RigVector bore=mesh ? rv_unit(r_transform(rig.world[j->weapon],mesh->bore)) : rv_unit(rv_sub(support,dominant));
         // The native wrist point leaves the hand hanging under the fore-end, a fist in the air: up onto it, so
         // the palm takes it from below and the fingers wrap round its right side.
-        const float support_up=launcher ? 0.015f : sh_cfg[6];
-        support=rv_add(support,rv_add(rv_scale(weapon.y,-support_up*shoulder_w),rv_scale(weapon.x,-sh_cfg[7]*shoulder_w)));
+        if (!fongling_shotgun) {
+            const float support_up=launcher ? 0.015f : sh_cfg[6];
+            support=rv_add(support,rv_add(rv_scale(weapon.y,-support_up*shoulder_w),rv_scale(weapon.x,-sh_cfg[7]*shoulder_w)));
+        }
         // Out of the left arm's reach (a short-armed stance): the hand slides back along the fore-end rather
         // than reaching for a point in the air (at most a fifth of the way to the weapon hand).
         float slid=0;
@@ -1611,19 +1707,22 @@ static void pose_finish(Ctx *c)
         support=rv_sub(support,rv_scale(bore,shoulder_w*cycle.pump));
     }
     if (amount>0.95f && !cycling) { aim_grip.world=support; aim_grip.frame=g_vsync_count; }
-    r_aim_branch(&rig,17,15,18,19,support,rv_add(rv_scale(right,shouldered ? -0.55f : -0.85f),down),amount);
-    const RigVector support_forward=launcher ? rv(0.94f,0.10f,0.33f) : handgun ? rv(0.03f,0.41f,0.91f) : rv(0.76f,0,0.65f);
-    const RigVector support_down=launcher ? rv(0.03f,-0.98f,0.17f) : handgun ? rv(0.99f,0.09f,-0.07f) : rv(0.63f,-0.78f,0);
+    const RigVector left_pole=rv_add(down,rv_scale(right,fongling_shotgun ? 0.35f : shouldered ? -0.55f : -0.85f));
+    r_aim_branch(&rig,j->l_shoulder,j->l_skin,j->l_elbow,j->l_wrist,support,left_pole,amount);
+    const RigVector support_forward=fongling_shotgun ? rv(0.82f,-0.25f,0.51f) :
+        launcher ? rv(0.94f,0.10f,0.33f) : handgun ? rv(0.03f,0.41f,0.91f) : rv(0.76f,0,0.65f);
+    const RigVector support_down=fongling_shotgun ? rv(0.28f,-0.96f,0) :
+        launcher ? rv(0.03f,-0.98f,0.17f) : handgun ? rv(0.99f,0.09f,-0.07f) : rv(0.63f,-0.78f,0);
     const RigVector support_axis=r_transform(weapon,rv_add(support_forward,rv_scale(rv(0.15f,0.37f,-0.35f),release)));
     if (native_grip && !shouldered)   // the support hand turned as in the native aim, relative to the weapon hand
-        r_hand_basis(&rig,19,rv(0,0,1),rv(0,1,0),r_transform(rig.world[12],grip_z),r_transform(rig.world[12],grip_y),amount*(1-0.6f*release));
+        r_hand_basis(&rig,j->l_wrist,rv(0,0,1),rv(0,1,0),r_transform(rig.world[j->r_wrist],grip_z),r_transform(rig.world[j->r_wrist],grip_y),amount*(1-0.6f*release));
     else
-    r_hand_basis(&rig,19,rv(0.89f,0,-0.45f),rv(0,1,0),
+    r_hand_basis(&rig,j->l_wrist,rv(0.89f,0,-0.45f),rv(0,1,0),
                  support_axis,r_transform(weapon,support_down),amount);
     if (amount>0.95f && !cycling) aim_grip_store(&rig,weapon_id);
     {   static int lg=-1; if (lg<0) lg=getenv("RDA_ARM_LOG")!=NULL;
         if (lg && (g_vsync_count%10)==5) {
-            const RigVector s9=r_joint(&rig,9),e10=r_joint(&rig,10),w12=r_joint(&rig,12),s17=r_joint(&rig,17),e18=r_joint(&rig,18),w19=r_joint(&rig,19);
+            const RigVector s9=r_joint(&rig,j->r_shoulder),e10=r_joint(&rig,j->r_elbow),w12=r_joint(&rig,j->r_wrist),s17=r_joint(&rig,j->l_shoulder),e18=r_joint(&rig,j->l_elbow),w19=r_joint(&rig,j->l_wrist);
             const RigVector u1=rv_unit(rv_sub(e10,s9)),f1=rv_unit(rv_sub(w12,e10)),u2=rv_unit(rv_sub(e18,s17)),f2=rv_unit(rv_sub(w19,e18));
             fprintf(stderr,"[arm2] lean %.2f elbowR %.0f elbowL %.0f supportMiss %.0f reachL %.0f needL %.0f elbowL_up %.2f\n",lean,
                 acosf(fmaxf(-1,fminf(1,rv_dot(u1,f1))))*57.3f,acosf(fmaxf(-1,fminf(1,rv_dot(u2,f2))))*57.3f,rv_length(rv_sub(w19,support)),
@@ -1632,16 +1731,16 @@ static void pose_finish(Ctx *c)
     if (port_reload>=0) reload_lowered(&rig,port_reload,0,1);
     if (pose_giro_teste(&rig)) return;
     for (int i=0;i<rig.count;++i) {
-        if (!r_inherits(&rig,i,2) && !(legs_turned && r_inherits(&rig,i,26))) continue;
+        if (!r_inherits(&rig,i,j->torso) && !(legs_turned && r_inherits(&rig,i,j->legs))) continue;
         write_rig_bone(&rig,i);
     }
     if (ossos) ossos_grava(&rig,mode);
-    shoulder_muzzle=rv_scale(r_point(rig.world[13],muzzle_bind),1/size);
+    shoulder_muzzle=rv_scale(r_point(rig.world[j->weapon],muzzle_bind),1/size);
     shoulder_muzzle_frame=g_vsync_count;
     if (reload>0 || port_reload>=0) shoulder_laser_clear();
     else {
-        const int recoiling=mesh && cycling && fabsf(pitch)>0.001f;
-        const RigVector bore=recoiling ? rv_unit(r_transform(rig.world[13],mesh->bore)) : rv(0,0,0);
+        const int recoiling=mesh && (cycling || (!custom_recoil && recoil>0)) && fabsf(pitch)>0.001f;
+        const RigVector bore=recoiling ? rv_unit(r_transform(rig.world[j->weapon],mesh->bore)) : rv(0,0,0);
         shoulder_calc_laser(shoulder_muzzle,bore,recoiling);
     }
 }

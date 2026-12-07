@@ -1,22 +1,28 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.1.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.1.0-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.2.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.2.0-alpha)**
 
-> **⚠️ ALPHA 1.1.0 (MAJOR UPDATE) — EXPECT BUGS**
+> **⚠️ ALPHA 1.2.0 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.1.0 (MAJOR UPDATE) — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.2.0 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
+
+### Official video / Vídeo oficial
+
+[![Resident Evil: Dead Aim — native PC port (official video)](https://img.youtube.com/vi/WnAQ0ga6G9c/maxresdefault.jpg)](https://www.youtube.com/watch?v=WnAQ0ga6G9c)
+
+▶ https://www.youtube.com/watch?v=WnAQ0ga6G9c
 
 ## English
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.1.0
+### Installing Alpha 1.2.0
 
-1. Download [**DeadAimPort-alpha-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0-alpha/DeadAimPort-alpha-1.1.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0-alpha/DeadAimPort-alpha-1.2.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -40,6 +46,15 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in Alpha 1.2.0
+
+- **The end of the game no longer crashes.** The game used to close right after the ending credits. The ending movie, the credits, RESULTS, the clear-data save and the return to the title screen now all work.
+- **Saving finishes on the port's screen:** **SAVING...** while the card is written, then **SAVE COMPLETE**; X, Enter, back or a left click continue (before, the game's misaligned art showed and only START left the screen). The same at every save point.
+- **Fongling's shoulder-camera animations for all 8 weapons**: aim pose, two-handed grip, laser from the muzzle, shots and recoil, reloads and walking while aiming now fit her skeleton.
+- **New GET ITEM screen** when picking items up: the port's frame instead of the wooden art, **LIMIT n / 6** for ammo boxes, and mouse support for YES / NO.
+- **Sound options** (since 1.1.0): in-game music, with separate **Music** and **Sound effects** volumes in **F1 → Audio** and in the game's OPTION screen.
+- Players on 1.1.0 get this update from the launcher's **UPDATE NOW** button.
 
 ### What's new in Alpha 1.1.0 (MAJOR UPDATE)
 
@@ -75,9 +90,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.1.0
+### Instalação da Alpha 1.2.0
 
-1. Baixe [**DeadAimPort-alpha-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0-alpha/DeadAimPort-alpha-1.1.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0-alpha/DeadAimPort-alpha-1.2.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -101,6 +116,15 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.2.0
+
+- **O final do jogo não crasha mais.** O jogo fechava logo depois dos créditos finais. Agora o filme final, os créditos, RESULTS, o save de jogo zerado e a volta à tela título funcionam.
+- **Salvar termina na tela do port:** **SAVING...** enquanto grava, depois **SAVE COMPLETE**; X, Enter, voltar ou clique esquerdo continuam (antes aparecia a arte do jogo desalinhada e só o START saía da tela). Vale para todas as máquinas de escrever.
+- **Animações da Fongling na câmera de ombro nas 8 armas**: pose de mira, as duas mãos na arma, laser saindo do cano, tiros e recuo, recargas e andar mirando agora seguem o esqueleto dela.
+- **Nova tela GET ITEM** ao pegar itens: a moldura do port no lugar da arte de madeira, **LIMIT n / 6** para as caixas de munição e mouse no YES / NO.
+- **Opções de som** (desde a 1.1.0): música do jogo, com volumes separados de **Música** e **Efeitos** em **F1 → Audio** e na tela OPTION do jogo.
+- Quem está na 1.1.0 recebe esta atualização pelo botão **UPDATE NOW** do launcher.
 
 ### Novidades da Alpha 1.1.0 (MAJOR UPDATE)
 

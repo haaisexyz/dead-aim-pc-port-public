@@ -1244,8 +1244,9 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
     vis = fminf(1.0f, vis + io.DeltaTime * 6.0f);
     const float a = vis * (1.0f - g_gs_escuro);   // (and with the game's fade to black)
     const bool ocupada = !carga_nativa();          // checking the card before the list, loading the save after it
-    const bool prompt = !ocupada && g_carga_prompt != 0;
-    const bool salvar = g_carga_modo == 8;          // the same list at a save point: SAVE GAME
+    const bool feito = !ocupada && g_carga_modo == 0xC;   // saved: the game waits for START
+    const bool prompt = !ocupada && !feito && g_carga_prompt != 0;
+    const bool salvar = g_carga_modo >= 8 && g_carga_modo <= 0xC;   // the same list at a save point (8 the list, 9-B writing, C saved): SAVE GAME
     const bool cheio = ((g_carga_slots >> g_carga_cursor) & 1) != 0;
     {   // heading: a red tick, LOAD GAME / SAVE GAME, and how many slots hold a save
         const float fs = 15.0f * s, esp = 4.0f * s;
@@ -1260,7 +1261,8 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
     }
     {   // the message, and YES / NO while the game asks
         const float fs = 12.5f * s, esp = 3.2f * s;
-        const char* m = salvar
+        const char* m = feito ? "SAVE COMPLETE"
+            : salvar
             ? (ocupada ? (g_carga_viu_lista == 2 ? "SAVING..." : g_carga_viu_lista ? "" : "CHECKING SAVE DATA...")
                        : prompt ? (cheio ? "OVERWRITE THIS SAVE?" : "SAVE IN THIS SLOT?") : (cheio ? "SELECT A SLOT TO SAVE (OVERWRITES)" : "SELECT A SLOT TO SAVE"))
             : (ocupada ? (g_carga_viu_lista == 2 ? "LOADING..." : g_carga_viu_lista ? "" : "CHECKING SAVE DATA...")
@@ -1286,7 +1288,7 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
     if (!ocupada)
     {   // footer: what the mouse does here
         const float fs = 9.5f * s, esp = 2.6f * s;
-        const char* t = prompt ? "LEFT CLICK  CONFIRM     RIGHT CLICK  CANCEL" : "LEFT CLICK  SELECT     WHEEL  MOVE     RIGHT CLICK  BACK";
+        const char* t = feito ? "LEFT CLICK  CONTINUE" : prompt ? "LEFT CLICK  CONFIRM     RIGHT CLICK  CANCEL" : "LEFT CLICK  SELECT     WHEEL  MOVE     RIGHT CLICK  BACK";
         const float w = largura_espacado(f, fs, t, esp);
         const ImVec2 c = P(320, 448);
         titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.5f), cor(APAGADO, a * 0.85f), t, esp, 0);
@@ -1719,6 +1721,92 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
                       : pagina == 1 ? "LEFT CLICK  FLOOR / VIEW MAP     WHEEL  FLOOR     RIGHT CLICK  BACK"
                       : pagina == 2 ? "LEFT CLICK  READ     WHEEL  BROWSE     RIGHT CLICK  BACK"
                                     : "LEFT CLICK  SELECT     CLICK THE FRAMED ENTRY  USE / EQUIP     WHEEL  SCROLL     RIGHT CLICK  BACK";
+        const float w = largura_espacado(f, hs, t, he);
+        const ImVec2 c = P(320, 470);
+        titulo_texto(d, f, hs, ImVec2(c.x - w * 0.5f, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);
+    }
+    ImGui::Render();
+    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+}
+// ---- GET ITEM (picking an item up): the page's title, Menu Select (ITEM lit, as the inventory's page behind it),
+// INFORMATION, LIMIT for ammo, a frame on the chosen YES / NO and the footer. The panels are gs_gl.c's; the item's
+// model, the message and YES / NO are the game's (mods.c pega_*) ----
+extern "C" void imgui_pega(int W, int H, float ix, float iy, float iw, float ih)
+{
+    if (!g_ok || W < 320 || H < 240 || iw <= 0 || ih <= 0) return;
+    ImGui_ImplOpenGL2_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)W, (float)H);
+    io.DisplayFramebufferScale = ImVec2(1, 1);
+    io.DeltaTime = 1.0f / 60;
+    ImGui::NewFrame();
+    ImDrawList* d = ImGui::GetBackgroundDrawList();
+    const float s = ih / 480.0f, sx = iw / 640.0f;
+    auto P = [&](float gx, float gy) { return ImVec2(ix + gx * sx, iy + gy * s); };
+    ImFont* f = g_hud_font ? g_hud_font : (g_ui_semi ? g_ui_semi : ImGui::GetFont());
+    static float vis;
+    { static int ultimo = -100; const int fc = ImGui::GetFrameCount(); if (fc - ultimo > 6) vis = 0; ultimo = fc; }
+    vis = fminf(1.0f, vis + io.DeltaTime * 6.0f);
+    const float a = vis * (1.0f - g_gs_escuro);
+    const float lw = fmaxf(1.0f, 1.0f * s);
+    {   // the page's title, above the frame, on the right (as INVENTORY)
+        const float fs = 13.0f * s, esp = 4.0f * s;
+        const float w = largura_espacado(f, fs, "GET ITEM", esp);
+        const ImVec2 p = P(621, 19);
+        d->AddRectFilled(ImVec2(p.x - w - 10 * s, p.y - fs * 0.45f), ImVec2(p.x - w - 7 * s, p.y + fs * 0.45f), cor(ACENTO_VIVO, a));
+        titulo_texto(d, f, fs, ImVec2(p.x - w, p.y - fs * 0.56f), cor(TEXTO, a), "GET ITEM", esp, 0.5f * a);
+    }
+    auto cabeca = [&](float x0, float x1, float y, const char* t, bool centro, bool direita)
+    {
+        const float hs = 8.5f * s, he = 2.6f * s, w = largura_espacado(f, hs, t, he);
+        const float x = centro ? (P(x0, y).x + P(x1, y).x - w) * 0.5f : direita ? P(x1, y).x - w : P(x0, y).x;
+        titulo_texto(d, f, hs, ImVec2(x, P(x0, y).y - hs * 0.5f), cor(TITULO_APAGADO, a), t, he, 0.5f * a);
+    };
+    cabeca(26, 111, 64, "MENU", true, false);
+    cabeca(40, 420, 357, "INFORMATION", false, false);
+    {   // Menu Select: only shown (the inventory's ITEM page is behind this screen)
+        static const char* nomes[5] = { "ITEM", "MAP", "FILE", "OPTION", "EXIT" };
+        const float fs = 10.5f * s, esp = 2.8f * s;
+        for (int i = 0; i < 5; i++)
+        {
+            const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
+            const ImVec2 r0 = P(INV_MENU_X0, yc - INV_MENU_DY * 0.5f + 2), r1 = P(INV_MENU_X1, yc + INV_MENU_DY * 0.5f - 2);
+            if (i == 0)
+            {
+                d->AddRectFilled(r0, r1, cor(ImVec4(0.12f, 0.125f, 0.135f, 0.95f), a * 0.55f));
+                d->AddRectFilled(r0, ImVec2(r0.x + 3 * s, r1.y), cor(ACENTO_VIVO, a * 0.55f));
+            }
+            const float w = largura_espacado(f, fs, nomes[i], esp);
+            const ImVec2 c = P((INV_MENU_X0 + INV_MENU_X1) * 0.5f, yc);
+            titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.56f), cor(mistura(TITULO_APAGADO, TEXTO, i == 0 ? 0.77f : 0.0f), a), nomes[i], esp, 0);
+        }
+    }
+    extern unsigned long g_vsync_count;
+    if (g_vsync_count - g_pega_limite_v <= 4)
+    {   // ammo: the boxes carried, of the six the game allows
+        char t[24]; snprintf(t, sizeof t, "LIMIT  %d / 6", g_pega_caixas < 0 ? 0 : g_pega_caixas > 6 ? 6 : g_pega_caixas);
+        cabeca(440, 612, 357, t, false, true);
+    }
+    const int pergunta = pega_pergunta();
+    if (pergunta && g_pega_ret_ok)
+    {   // YES / NO: the chosen one framed with the red edge, the one under the pointer outlined
+        for (int k = 0; k < 2; k++)
+        {
+            const ImVec2 r0 = P(g_pega_ret[k][0] - 4, g_pega_ret[k][1] - 3), r1 = P(g_pega_ret[k][2] + 3, g_pega_ret[k][3] + 3);   // (clear of the "/")
+            const bool atual = (g_pega_sim ? 1 : 0) == k;
+            const float sel = anima(ImGui::GetID(k ? "pega_sim" : "pega_nao"), atual ? 1.0f : 0.0f, 18.0f);
+            if (sel > 0.01f)
+            {
+                d->AddRectFilled(r0, r1, cor(ImVec4(1, 1, 1, 0.05f), a * sel));
+                d->AddRect(r0, r1, cor(ImVec4(1, 1, 1, 0.22f), a * sel), 0, 0, lw);
+                d->AddRectFilled(r0, ImVec2(r0.x + 3 * s, r1.y), cor(ACENTO_VIVO, a * sel));
+            }
+            else if (g_pega_mouse == k) d->AddRect(r0, r1, cor(ImVec4(1, 1, 1, 0.22f), a), 0, 0, lw);
+        }
+    }
+    {   // footer: what the mouse does here
+        const float hs = 8.5f * s, he = 2.4f * s;
+        const char* t = pergunta ? "LEFT CLICK  CONFIRM     WHEEL  YES / NO     RIGHT CLICK  CANCEL" : "LEFT CLICK  CONTINUE";
         const float w = largura_espacado(f, hs, t, he);
         const ImVec2 c = P(320, 470);
         titulo_texto(d, f, hs, ImVec2(c.x - w * 0.5f, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);

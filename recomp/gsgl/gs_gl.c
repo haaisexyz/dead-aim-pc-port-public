@@ -2770,6 +2770,27 @@ static void draw_inventory_panels(const GsContext* source, uint64_t prim)
     inventory_panel(&ctx,prim,29,376,31,460,0x9A8559);   /* information box: gold edge on the left */
 }
 
+/* GET ITEM (mods.c pega_*): the port's frame in place of the game's wooden art (0x3A80, drawn before the item's model):
+   the inventory's graphite, Menu Select's box, a black viewer for the model and the information box with its red
+   edge; headings, Menu Select's words and LIMIT are ImGui's (menu_imgui.cpp imgui_pega) */
+volatile unsigned long g_pega_limite_v;
+static void draw_pega_panels(const GsContext* source, uint64_t prim)
+{
+    GsContext ctx = *source;
+    ctx.test = 0;
+    ctx.zbuf |= UINT64_C(1) << 32;
+    prim &= ~(UINT64_C(0x150));
+    inventory_gradient(&ctx, prim, 0, 0, 640, 480, 0x0F1112, 0x060708);
+    inventory_panel(&ctx, prim, 20, 34, 621, 345, 0x1C1E20);
+    inventory_gradient(&ctx, prim, 21, 35, 620, 344, 0x101113, 0x0A0B0C);
+    inventory_panel(&ctx, prim, 26, 74, 111, 247, 0x23262A);
+    inventory_gradient(&ctx, prim, 27, 75, 110, 246, 0x131518, 0x0B0C0E);
+    inventory_panel(&ctx, prim, 116, 72, 612, 332, 0x23262A);
+    inventory_panel(&ctx, prim, 117, 73, 611, 331, 0x050607);
+    inventory_gradient(&ctx, prim, 29, 376, 613, 460, 0x121315, 0x0B0C0D);
+    inventory_panel(&ctx, prim, 29, 376, 31, 460, 0xA11C18);   /* information box: the one red edge */
+}
+
 /* Load Games (the title's LOAD GAME list): the port's panel under the game's slot rows (mods.c carga_*) */
 static void draw_load_panels(const GsContext* source, uint64_t prim)
 {
@@ -2883,6 +2904,25 @@ void gs_draw_primitive(int type, const GsVertex* v, int count, const GsContext* 
         const int fundo = v[1].a >= 128 && opt_nativa() && (g_opt_tela == 1 || g_opt_tela == 2 || g_opt_tela == 4);
         const float e = v[1].a >= 128 ? 1.0f : v[1].a / 128.0f;
         if (!fundo && e > escuro_acum) escuro_acum = e;
+    }
+    if (type == 6 && ((c->frame >> 16) & 63) == 10 && (prim & 0x10)) {
+        /* GET ITEM (mods.c pega_*): the wooden art becomes the port's frame; the game's heading, Menu Select words,
+           INFORMATION label and LIMIT box give way to the port's (menu_imgui.cpp imgui_pega). The model, the message
+           and YES / NO stay. */
+        extern int pega_visivel(void);
+        if (__atomic_load_n(&g_port_hud, __ATOMIC_RELAXED) && pega_visivel()) {
+            const float x0 = fminf(v[0].x, v[1].x), x1 = fmaxf(v[0].x, v[1].x), y0 = fminf(v[0].y, v[1].y), y1 = fmaxf(v[0].y, v[1].y);
+            const float vh = fabsf(v[1].v - v[0].v);
+            if ((c->tex0 & 0x3FFF) == 0x3A80 && x0 <= 0.0f && y0 <= 0.0f && x1 >= 640.0f && y1 >= 448.0f) { draw_pega_panels(c, prim); return; }
+            if (x1 <= 120.0f && y0 >= 80.0f && y1 <= 250.0f) return;                                     /* Menu Select words */
+            if (vh == 16.0f && y0 >= 40.0f && y0 <= 52.0f && x0 >= 100.0f && x0 <= 250.0f) return;        /* GET ITEM */
+            if (vh == 16.0f && y0 >= 345.0f && y0 <= 352.0f && x0 <= 60.0f) return;                       /* INFORMATION */
+            if (x0 >= 490.0f && y0 >= 400.0f && y1 <= 445.0f) {                                          /* LIMIT and its digits */
+                extern unsigned long g_vsync_count;
+                __atomic_store_n(&g_pega_limite_v, g_vsync_count, __ATOMIC_RELEASE);
+                return;
+            }
+        }
     }
     // The MAP and FILE pages draw a wooden viewer frame on the right (its own texture). Their layout differs
     // from the ITEM page, so they keep the game's own background art.

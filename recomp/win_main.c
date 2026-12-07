@@ -427,12 +427,14 @@ static void grava_glitch_auto(void)
 static int em_jogo_agora(void)
 {   // o jogo entregou comandos ao jogador nos últimos VSyncs: está no jogo (fora de menus)
     extern unsigned long g_vsync_count;
+    if (pega_visivel()) return 0;   // GET ITEM: a menu, even while the game still hands the player commands
     return g_pc_em_jogo_vs && g_vsync_count - g_pc_em_jogo_vs < 4;
 }
 
 static int em_menu_firme(void)
 {
     extern unsigned long g_vsync_count;
+    if (pega_visivel()) return 1;
     return !g_pc_em_jogo_vs || g_vsync_count - g_pc_em_jogo_vs >= 15;
 }
 // ---- mouse in the game's own menus ----
@@ -535,6 +537,66 @@ static int menu_destaque(const GsMenuItem* it, int n, int t)
     }
     return -1;
 }
+// The pickup question's YES and NO (GET ITEM): the game draws them as text sprites at the end of the question's last
+// line, the chosen one in green, with only a "/" between them. Found from the frame's text: the green entry and its
+// closest neighbour on the same line (the "/" is too narrow to count; the question's text, or the LIMIT box, sits
+// further away), the left one of the two being YES. Not from the game's answer in RAM: that changes a frame before the
+// picture does. The last pair found is kept while the question stays up (a frame can miss the text).
+volatile float g_pega_ret[2][4]; volatile int g_pega_ret_ok, g_pega_mouse = -1;
+static int pega_verde(uint32_t c)
+{
+    const int r = c & 255, g = c >> 8 & 255, b = c >> 16 & 255;
+    return g > 90 && g > r + 40 && g > b + 40;
+}
+static int pega_em(const GsMenuItem* it, int n, float x, float y)
+{
+    static GsMenuItem par[2]; static int tem; static unsigned long visto;
+    extern unsigned long g_vsync_count;
+    if (g_vsync_count - visto > 30) tem = 0;   // a new question
+    visto = g_vsync_count;
+    int h = -1;
+    for (int i = 0; i < n; i++)
+        if (pega_verde(it[i].cor) && it[i].x1 - it[i].x0 >= 16 && it[i].y0 >= 240 && (h < 0 || it[i].y0 > it[h].y0)) h = i;
+    if (h >= 0)
+    {
+        const float hy = (it[h].y0 + it[h].y1) * 0.5f;
+        // the other answer: the closest neighbour with the "/" (a narrow entry) between the two; without a "/" on the
+        // line, the closest one less than 16 px away (the gap across a "/"; the question's text sits further). The
+        // gap depends on the layout: with the port's frame the game no longer narrows this text (about 25 px).
+        int o = -1, o_barra = 0; float melhor = 1e9f;
+        for (int i = 0; i < n; i++)
+        {
+            const GsMenuItem* A = &it[i];
+            if (i == h || menu_mesmo(A, &it[h]) || A->x1 - A->x0 < 20 || fabsf((A->y0 + A->y1) * 0.5f - hy) > 6) continue;
+            if (A->x1 - A->x0 > 3.0f * (it[h].x1 - it[h].x0) + 24) continue;   // (YES and NO: short words)
+            const int direita = A->x0 >= it[h].x1 - 2;
+            if (!direita && A->x1 > it[h].x0 + 2) continue;
+            const float g0 = direita ? it[h].x1 : A->x1, g1 = direita ? A->x0 : it[h].x0, vao = g1 - g0;
+            int barra = 0;
+            for (int k = 0; k < n && !barra; k++)
+            {
+                const GsMenuItem* B = &it[k];
+                const float bx = (B->x0 + B->x1) * 0.5f;
+                barra = B->x1 - B->x0 < 20 && fabsf((B->y0 + B->y1) * 0.5f - hy) <= 6 && bx > g0 - 1 && bx < g1 + 1;
+            }
+            if (barra > o_barra || (barra == o_barra && vao < melhor)) { if (barra || vao < 16.0f) { melhor = vao; o = i; o_barra = barra; } }
+        }
+        if (o >= 0)
+        {
+            const int sim_e_h = it[h].x0 < it[o].x0;   // the left one is YES
+            par[sim_e_h ? 1 : 0] = it[h]; par[sim_e_h ? 0 : 1] = it[o]; tem = 1;
+            for (int k = 0; k < 2; k++) { g_pega_ret[k][0] = par[k].x0; g_pega_ret[k][1] = par[k].y0; g_pega_ret[k][2] = par[k].x1; g_pega_ret[k][3] = par[k].y1; }
+            static int lg = -1; static float lx = -1; if (lg < 0) lg = getenv("RDA_PEGA_LOG") != NULL;
+            if (lg && fabsf(par[0].x0 - lx) > 0.5f) { lx = par[0].x0; fprintf(stderr, "[pega] NO %.0f,%.0f-%.0f,%.0f YES %.0f,%.0f-%.0f,%.0f\n",
+                par[0].x0, par[0].y0, par[0].x1, par[0].y1, par[1].x0, par[1].y0, par[1].x1, par[1].y1); }
+        }
+    }
+    g_pega_ret_ok = tem;
+    if (!tem) return -1;
+    for (int k = 0; k < 2; k++)
+        if (x >= par[k].x0 - 6 && x <= par[k].x1 + 6 && y >= par[k].y0 - 5 && y <= par[k].y1 + 5) return k;
+    return -1;
+}
 static void menu_mouse_fim(int ativo)
 {
     if (g_menu_cursor) { g_menu_cursor = 0; if (ativo) prende_mouse(1); else if (!g_menu) cursor_os(1); InvalidateRect(g_wnd, 0, FALSE); }
@@ -558,7 +620,7 @@ static DWORD g_confirmou_t;   // when a click last confirmed an entry
 // something on screen the pointer can use: menu text this frame (gs_gl.c), or the inventory's frame
 static int menu_tem_alvo(void)
 {
-    if (cartao_nativo() || titulo_nativo() || carga_nativa() || opt_nativa() || inv_nativo() || mv_nativo() || fv_nativo() || ui_transicao()) return 1;   // the title's menus and Load Games, drawn by the port
+    if (pega_visivel() || cartao_nativo() || titulo_nativo() || carga_nativa() || opt_nativa() || inv_nativo() || mv_nativo() || fv_nativo() || ui_transicao()) return 1;   // the title's menus and Load Games, drawn by the port
     const int w = __atomic_load_n(&g_gs_menu_pub, __ATOMIC_ACQUIRE);
     if (w >= 0 && g_gs_menu_n[w] > 0) return 1;
     extern volatile int g_inventario_aberto;
@@ -761,6 +823,25 @@ static int menu_mouse(uint32_t* b)
         nav.on = 0; hover_t = 0;
         return 1;
     }
+    if (pega_visivel() && !pega_pergunta())
+    {   // GET ITEM's messages ("... taken.", "You cannot carry any more."): a click goes on, as the game's X
+        g_pega_mouse = -1; g_pega_ret_ok = 0;
+        if (clicou) { __atomic_store_n(&g_pega_cmd, TITULO_DECIDE << 8, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
+        nav.on = 0; hover_t = 0;
+        return 1;
+    }
+    if (pega_pergunta())
+    {   // the pickup question (GET ITEM, drawn by the game): hovering YES / NO chooses it, a click confirms it, as the
+        // game's left / right and X (mods.c pega_gancho)
+        static float px_ant = -1, py_ant = -1;
+        const int v = pega_em(it, n, gx, gy);
+        g_pega_mouse = v;
+        const int mexeu = fabsf(gx - px_ant) > 0.5f || fabsf(gy - py_ant) > 0.5f; px_ant = gx; py_ant = gy;
+        if (clicou && v >= 0) { __atomic_store_n(&g_pega_cmd, TITULO_DECIDE << 8 | v, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
+        else if (mexeu && v >= 0 && v != g_pega_sim) __atomic_store_n(&g_pega_cmd, TITULO_SOBRE << 8 | v, __ATOMIC_RELEASE);
+        nav.on = 0; hover_t = 0;
+        return 1;
+    }
     if (cartao_nativo())
     {   // the memory card check at boot: hovering YES / NO chooses it, a click confirms it (mods.c cartao_gancho)
         static float cx_ant = -1, cy_ant = -1;
@@ -778,7 +859,8 @@ static int menu_mouse(uint32_t* b)
         const int item = carga_item_em(g_carga_prompt, gx, gy);
         const int mexeu = fabsf(gx - lx_ant) > 0.5f || fabsf(gy - ly_ant) > 0.5f; lx_ant = gx; ly_ant = gy;
         const int atual = g_carga_prompt ? (0x10 | (g_carga_sim & 1)) : g_carga_cursor;
-        if (clicou) { if (item >= 0) { __atomic_store_n(&g_carga_cmd, TITULO_DECIDE << 8 | item, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); } }
+        if (clicou && g_carga_modo == 0xC) { __atomic_store_n(&g_carga_cmd, TITULO_DECIDE << 8 | 0xFF, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }   // saved: any click goes on
+        else if (clicou) { if (item >= 0) { __atomic_store_n(&g_carga_cmd, TITULO_DECIDE << 8 | item, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); } }
         else if (mexeu && item >= 0 && item != atual) __atomic_store_n(&g_carga_cmd, TITULO_SOBRE << 8 | item, __ATOMIC_RELEASE);
         nav.on = 0; hover_t = 0;
         return 1;
@@ -934,7 +1016,9 @@ static void poll_input(void)
         fprintf(stderr, "[entrada] vsync %lu: %s\n", g_vsync_count, jogo ? "jogo (teclas como ações)" : "menu (teclas navegam)");
     }
     if (g_lightgun) poll_lightgun(ativo && jogo && !g_mouse_trava);
-    #define TECLA(vk) (ativo && !trava[(vk) & 255] && (GetAsyncKeyState(vk) & 0x8000))
+    // (keys only with the game's window in front: the pointer tests (RDA_CLIQUE / RDA_PONTEIRO) force `ativo` on a
+    // window in the background, and keys typed elsewhere reached the test's pad: an intro skipped, a new game)
+    #define TECLA(vk) (ativo && GetForegroundWindow() == g_wnd && !trava[(vk) & 255] && (GetAsyncKeyState(vk) & 0x8000))
     for (int vk = 1; vk < 256; vk++) if (trava[vk] && !(GetAsyncKeyState(vk) & 0x8000)) trava[vk] = 0;
 
     // ---- 1. ações do PC (teclado + mouse) ----
@@ -999,6 +1083,11 @@ static void poll_input(void)
                 menu_mouse(&b);
                 if (dir != dir_ant && !g_mouse_trava) __atomic_store_n(&g_opt_cmd, TITULO_VOLTA << 8, __ATOMIC_RELEASE);
             }
+            else if (pega_visivel())
+            {   // GET ITEM: right click leaves the item (or goes on from a message), as the game's back
+                menu_mouse(&b);
+                if (dir != dir_ant && !g_mouse_trava) __atomic_store_n(&g_pega_cmd, TITULO_VOLTA << 8, __ATOMIC_RELEASE);
+            }
             else if (cartao_nativo()) menu_mouse(&b);   // the memory card question: no back
             else if (carga_nativa())
             {   // Load Games: right click goes back (closes YES / NO, or leaves the list), as the game's back
@@ -1057,6 +1146,11 @@ static void poll_input(void)
                     k += r > 0 ? -1 : 1; if (k < 0) k = 0; if (k >= g_opt_n) k = g_opt_n - 1;
                     if (g_opt_ids[k] != g_opt_atual) __atomic_store_n(&g_opt_cmd, TITULO_SOBRE << 8 | g_opt_ids[k], __ATOMIC_RELEASE);
                 }
+            }
+            else if (pega_pergunta())
+            {   // the pickup question: a notch switches YES / NO
+                const LONG r = InterlockedExchange(&g_roda, 0);
+                if (r) __atomic_store_n(&g_pega_cmd, TITULO_SOBRE << 8 | (g_pega_sim ? 0 : 1), __ATOMIC_RELEASE);
             }
             else if (cartao_nativo())
             {   // the memory card question: a notch switches YES / NO
@@ -2193,6 +2287,16 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
             const float kx = (float)W / cr.right, ky = (float)H / cr.bottom;
             glViewport(0, 0, W, H);
             imgui_vista(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
+        }
+    }
+    else if (!g_menu && g_imgui_ok && pega_visivel() && __atomic_load_n(&g_port_hud, __ATOMIC_RELAXED))
+    {   // GET ITEM: headings, Menu Select, LIMIT, the YES / NO frame (gs_gl.c draws the panels)
+        RECT cr;
+        if (GetClientRect(g_wnd, &cr) && cr.right > 0 && cr.bottom > 0 && g_img_w > 0 && g_img_h > 0)
+        {
+            const float kx = (float)W / cr.right, ky = (float)H / cr.bottom;
+            glViewport(0, 0, W, H);
+            imgui_pega(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
         }
     }
     else if (!g_menu && g_imgui_ok && inv_visivel())

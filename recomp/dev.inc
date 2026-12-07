@@ -324,6 +324,16 @@ static void dev_teste(void)
         if (v == g_vsync_count) { dev_pede((int)cmd, (int)a, (int)b); fprintf(stderr, "[dev] teste v%lu comando %ld %ld %ld\n", v, cmd, a, b); }
         while (*p && *p != ';') p++; if (*p == ';') p++;
     }
+    {   // RDA_DEV_POKE="vsync:addr:value;...": a 32-bit write at that VSync (tests: e.g. the active character)
+        static const char* k = (const char*)1; if (k == (const char*)1) k = getenv("RDA_DEV_POKE");
+        for (const char* p = k; p && *p; ) {
+            unsigned long v = strtoul(p, (char**)&p, 0), a = 0, x = 0;
+            if (*p == ':') a = strtoul(p + 1, (char**)&p, 0);
+            if (*p == ':') x = strtoul(p + 1, (char**)&p, 0);
+            if (v == g_vsync_count && ok_end((uint32_t)a)) { wr32((uint32_t)a, (uint32_t)x); fprintf(stderr, "[dev] poke v%lu %08lx = %08lx\n", v, a, x); }
+            while (*p && *p != ';') p++; if (*p == ';') p++;
+        }
+    }
     for (const char* p = o; p && *p; ) {
         unsigned long v = strtoul(p, (char**)&p, 0); unsigned long op = 0;
         if (*p == ':') op = strtoul(p + 1, (char**)&p, 0);

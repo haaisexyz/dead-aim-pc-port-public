@@ -101,6 +101,14 @@ static inline int carga_item_em(int prompt, float gx, float gy)
 // The memory card check at boot (mods.c cartao_*): "checking", then "no save data, start anyway?" with YES / NO
 extern volatile int g_cartao_fase, g_cartao_modo, g_cartao_sim, g_cartao_cmd;
 int cartao_nativo(void);
+// The pickup question (GET ITEM, mods.c pega_*): the game draws it, the pointer chooses YES / NO on the game's answer
+extern volatile int g_pega_sim, g_pega_cmd;   // 1 YES / 0 NO chosen; (kind << 8) | 1 YES / 0 NO
+extern volatile int g_pega_caixas, g_pega_item;   // ammo boxes carried (LIMIT), the item's id
+int pega_pergunta(void), pega_visivel(void);
+// where YES / NO are on screen (game-screen coordinates, win_main.c pega_em: [0] NO, [1] YES) and what the pointer is on
+extern volatile float g_pega_ret[2][4]; extern volatile int g_pega_ret_ok, g_pega_mouse;
+extern volatile unsigned long g_pega_limite_v;   // gs_gl.c: the last VSync the game drew its LIMIT box (ammo only)
+void imgui_pega(int W, int H, float ix, float iy, float iw, float ih);
 void imgui_cartao(int W, int H, float ix, float iy, float iw, float ih);
 #define CARTAO_X0 130.0f                          // the box
 #define CARTAO_X1 510.0f

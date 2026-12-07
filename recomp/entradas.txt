@@ -14,3 +14,4 @@
 0x0012BCC0  # desvio de outra função para o meio desta (divisão errada)
 0x001DBAB4  # desvio de outra função para o meio desta (divisão errada)
 0x00235190  # desvio de outra função para o meio desta (divisão errada)
+0x0022A2F0  # desvio de 0x22A260 (comando 164 do script) para o meio de 0x22A27C: fechava o jogo no fim dos créditos

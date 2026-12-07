@@ -119,6 +119,20 @@ void mod_tick(void)
         if (memcmp(u, v, sizeof v) || up != g_host_pad) { memcpy(u, v, sizeof v); up = g_host_pad; fprintf(stderr, "[cmd] pad %04X | %08X %08X %08X | %08X %08X %08X | %08X %08X\n", (unsigned)g_host_pad, v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]); }
     }
     { extern void dev_vsync(void); dev_vsync(); }   // developer mode (dev.inc): state, flag changes, pause
+    {   // test (RDA_PEGA_TESTE=v): at VSync v Bruce's first handgun-round box is half emptied, so picking up handgun
+        // rounds with the six boxes taken asks the pickup question "Throw away your ... and pick up this ammo?"
+        static long tv = -2; if (tv == -2) { const char* e = getenv("RDA_PEGA_TESTE"); tv = e ? atol(e) : -1; }
+        if (tv >= 0 && g_vsync_count == (unsigned long)tv)
+        {
+            fprintf(stderr, "[pega] teste: municao");
+            for (int i = 0; i < 12; i++) fprintf(stderr, " %X", rd32(0x2DE048 + 0x24 + 4 * i));
+            fprintf(stderr, "\n");
+            // (the game asks when a box of that ammo is not full; its limit per box: 0x236FD0, table 0x2DD860 by id and difficulty 0x2DE14C)
+            const uint32_t cheia = rd32(0x2DD860 + 4 * (3 * 0xA0 + rd32(0x2DE14C)));
+            fprintf(stderr, "[pega] teste: caixa cheia = %u\n", cheia);
+            if (rd32(0x2DE048 + 0x24) == 0xA0 && cheia > 1 && cheia < 1000) wr32(0x2DE048 + 0x28, cheia / 2);
+        }
+    }
     static int lg = -1; if (lg < 0) lg = getenv("RDA_SEM_MODLOG") ? 0 : 300;   // as primeiras mudanças vão para o log
     uint32_t j = g_jogador;
     unsigned long now = g_vsync_count;
@@ -258,7 +272,11 @@ static void recarga_quadro(int pedido, unsigned modo, int girando_agora)
     if (!r->ativa) return;
     // interrupted: dodge, aim drawn or put away halfway, room change, weapon changed. Before the click nothing
     // reloads. (Aiming and lowering the weapon wait for the reload: see below.)
-    if (modo >= 2 || girando_agora || g_jogador != r->jogador || arma != r->arma) { r->ativa = 0; return; }
+    if (modo >= 2 || girando_agora || g_jogador != r->jogador || arma != r->arma) {
+        if (lg) fprintf(stderr,"[recarga] cancelada v%lu arma %u modo %u\n",g_vsync_count,r->arma,modo);
+        r->ativa = 0;
+        return;
+    }
     const unsigned long q = g_vsync_count - r->inicio;
     if (!r->som && q >= RECARGA_SOM) { r->som = 1; recarga_som(); }
     if (!r->feita && q >= RECARGA_CLIQUE)
@@ -873,8 +891,17 @@ static void carga_gancho(Ctx* c)
         if (t && rd32(o + 0x97C) == 0x10) wr32(o + 0x97C, 8);
     }
     const uint32_t modo = rd32(o + 0x97C);
-    if (modo == 8)
-    {   // saving (a save point in play): the same list, drawn by the port as SAVE GAME. Stamped in every phase, so the
+    {   // RDA_CARGA_LOG=1: the list's state whenever it changes, and every command word with a button in it
+        static int lg = -1; static uint32_t ant[6]; if (lg < 0) lg = getenv("RDA_CARGA_LOG") != NULL;
+        const uint32_t ag[6] = { modo, rd32(o + 0x95C), rd32(o + 0x964), rd32(o + 0x930), rd32(o + 0x944), rd32(o + 0x948) };
+        const uint32_t pw = ok_end(palavra) ? rd32(palavra) : 0;
+        if (lg && (memcmp(ag, ant, sizeof ag) || (pw & 0x27F0000)))
+            fprintf(stderr, "[carga] v%lu modo %X lista %u fase %d cursor %d prompt %u sim %u palavra %08X\n", g_vsync_count, ag[0], ag[1], (int)ag[2], (int)ag[3], ag[4], ag[5], pw),
+            memcpy(ant, ag, sizeof ag);
+    }
+    if (modo >= 8 && modo <= 0xC)
+    {   // saving (a save point in play, or the clear data after the ending's RESULTS): 8 the list, 9-B writing, C
+        // "Saving the data complete. Press START" -- the same list, drawn by the port as SAVE GAME. Stamped in every phase, so the
         // port's panel stays up while the card is checked and written (the game's own art never shows through).
         if (g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) > 30) g_carga_viu_lista = 0;   // a new visit
         __atomic_store_n(&g_salvar_v, g_vsync_count, __ATOMIC_RELEASE);
@@ -884,6 +911,15 @@ static void carga_gancho(Ctx* c)
                     (int)rd32(o + 0x964), (int)rd32(o + 0x930), rd32(o + 0x944), rd32(o + 0x948));
     }
     g_carga_modo = (int)modo;
+    if (modo == 0xC && rd32(o + 0x95C) == 1)
+    {   // saved: the game waits for START only; decide (cross, Enter, a click) leaves too
+        const int cmd = __atomic_exchange_n(&g_carga_cmd, 0, __ATOMIC_ACQ_REL);
+        if (ok_end(palavra) && ((rd32(palavra) & (1u << 21 | 1u << 22)) || (cmd >> 8) == TITULO_DECIDE || (cmd >> 8) == TITULO_VOLTA))
+            wr32(palavra, rd32(palavra) | 1u << 25);
+        g_carga_prompt = 0;
+        __atomic_store_n(&g_carga_v, g_vsync_count, __ATOMIC_RELEASE);
+        return;
+    }
     if ((modo != 0x10 && modo != 8) || rd32(o + 0x95C) != 1 || (int)rd32(o + 0x964) >= 2) return;
     const int cmd = __atomic_exchange_n(&g_carga_cmd, 0, __ATOMIC_ACQ_REL);
     const int prompt = rd32(o + 0x944) == 1, cur = (int)rd32(o + 0x930);
@@ -912,6 +948,51 @@ static void carga_gancho(Ctx* c)
     g_carga_viu_lista = rd32(o + 0x944) == 1 && rd32(o + 0x948) == 1 ? 2 : 1;   // 2: YES was up (the list ends by loading)
     __atomic_store_n(&g_carga_v, g_vsync_count, __ATOMIC_RELEASE);
 }
+// ---- The pickup question (GET ITEM: "Will you take ...?", "Throw away your handgun bullets and pick up this
+// ammo?"): get_item (vtable 0x2F7B58) updates at 0x1C3F10 (vfunc_8: a0 = the screen, a1 = &the command word of this
+// call; decide bit 21, back 22, left 18, right 19). +0xFB4 != 0 closing, +0xFB0 1 the item's model loading, +0x79C its
+// state: 0 the question, 3 a message first (decide sets +0x10E4 = 1, then the question). +0x10E0 the answer: 1 YES
+// (left), 0 NO (right, the default). Decide on YES takes the item (state 1), on NO leaves it (state 2); back leaves it.
+// The screen's frame, headings and Menu Select are the port's (gs_gl.c draw_pega_panels, menu_imgui.cpp imgui_pega);
+// the item's model, the message and YES / NO stay the game's (its YES in green), the pointer finds them (win_main.c
+// pega_em). +0x10E8 the ammo boxes carried (LIMIT), +0x10F4 the item's id.
+volatile int g_pega_sim, g_pega_caixas, g_pega_item;
+volatile unsigned long g_pega_v, g_pega_tela_v;
+volatile int g_pega_cmd;   // pointer -> the screen: (kind << 8) | 1 YES / 0 NO (decide / back also answer its messages)
+static void pega_gancho(Ctx* c)
+{
+    const uint32_t o = c->r[4].uw, palavra = c->r[5].uw;
+    if (!ok_end(o) || !ok_end(o + 0x1100)) return;
+    const int est = (int)rd32(o + 0x79C);
+    const int pergunta = rd32(o + 0xFB4) == 0 && rd32(o + 0xFB0) != 1 && (est == 0 || (est == 3 && rd32(o + 0x10E4) == 1));
+    {   static int lg = -1, ant = -99; if (lg < 0) lg = getenv("RDA_PEGA_LOG") != NULL;
+        const int k = est << 12 | (int)rd32(o + 0x10E0) << 8 | (int)rd32(o + 0x10E4) << 4 | (int)rd32(o + 0xFB0) << 2 | pergunta;
+        if (lg && k != ant) fprintf(stderr, "[pega] v%lu estado %d sim %u msg %u pergunta %d fb0 %u fb4 %u item %u\n", g_vsync_count, est,
+                                    rd32(o + 0x10E0), rd32(o + 0x10E4), pergunta, rd32(o + 0xFB0), rd32(o + 0xFB4), rd32(o + 0x10F4)), ant = k; }
+    g_pega_caixas = (int)rd32(o + 0x10E8); g_pega_item = (int)rd32(o + 0x10F4);
+    __atomic_store_n(&g_pega_tela_v, g_vsync_count, __ATOMIC_RELEASE);
+    const int cmd = __atomic_exchange_n(&g_pega_cmd, 0, __ATOMIC_ACQ_REL);
+    if (cmd && !pergunta && rd32(o + 0xFB4) == 0 && rd32(o + 0xFB0) != 1 && ok_end(palavra))
+    {   // a message ("... taken.", "You cannot carry any more."): a click goes on, as the game's X
+        const int tipo = cmd >> 8;
+        if (tipo == TITULO_DECIDE) wr32(palavra, rd32(palavra) | 1u << 21);
+        else if (tipo == TITULO_VOLTA) wr32(palavra, rd32(palavra) | 1u << 22);
+    }
+    if (!pergunta) return;
+    if (cmd)
+    {
+        const int tipo = cmd >> 8, item = cmd & 1;
+        if ((tipo == TITULO_SOBRE || tipo == TITULO_DECIDE) && (int)rd32(o + 0x10E0) != item)
+        {   wr32(o + 0x10E0, (uint32_t)item); if (tipo == TITULO_SOBRE) titulo_som(c, f_0016FDA0); }
+        if (tipo == TITULO_DECIDE && ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 21);
+        else if (tipo == TITULO_VOLTA && ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 22);
+    }
+    g_pega_sim = rd32(o + 0x10E0) == 1;
+    __atomic_store_n(&g_pega_v, g_vsync_count, __ATOMIC_RELEASE);
+}
+int pega_pergunta(void) { const unsigned long v = __atomic_load_n(&g_pega_v, __ATOMIC_ACQUIRE); return v && g_vsync_count - v <= 4; }
+// the GET ITEM screen is up (any state: the question, its messages, the model loading, closing)
+int pega_visivel(void) { const unsigned long v = __atomic_load_n(&g_pega_tela_v, __ATOMIC_ACQUIRE); return v && g_vsync_count - v <= 4; }
 static int salvar_ativo(void) { return g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) <= 4; }
 int carga_nativa(void)
 {
@@ -1376,9 +1457,9 @@ int fv_nativo(void) { return g_vsync_count - __atomic_load_n(&g_fv_v, __ATOMIC_A
 int mv_visivel(void) { return mv_nativo() || (!fv_nativo() && !inv_nativo() && saindo_de(__atomic_load_n(&g_mv_v, __ATOMIC_ACQUIRE))); }
 int fv_visivel(void) { return fv_nativo() || (!mv_nativo() && !inv_nativo() && saindo_de(__atomic_load_n(&g_fv_v, __ATOMIC_ACQUIRE))); }
 
-static const uint32_t g_ganchos[] = { 0x001C25D8, 0x001A8584, 0x001A4350, 0x001CB058, 0x001B18B4, 0x001C0D10, 0x001BB650, 0x001A9CD0, 0x001B7588, 0x001D7904, 0x002277D4, 0x00243558, 0x002433E0, 0x002434B0, 0x002383C0, 0x00210008, 0x001DAA14 };
+static const uint32_t g_ganchos[] = { 0x001C25D8, 0x001A8584, 0x001A4350, 0x001CB058, 0x001B18B4, 0x001C0D10, 0x001BB650, 0x001A9CD0, 0x001B7588, 0x001C3F10, 0x001D7904, 0x002277D4, 0x00243558, 0x002433E0, 0x002434B0, 0x002383C0, 0x00210008, 0x001DAA14 };
 static const uint32_t shoulder_hooks[] = { 0x001D6F30, 0x0022FCB4, 0x00187D90, 0x00185C38, 0x00179ECC,
-                                           0x00227614, 0x00228184, 0x002283AC, 0x002285E0 };
+                                           0x00227614, 0x00227754, 0x00228184, 0x002283AC, 0x002285E0 };
 void mods_inicia(void)
 {
     for (unsigned i = 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
@@ -1424,6 +1505,7 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x001BB650: opt_gancho(c); break;
     case 0x001A9CD0: carga_gancho(c); break;
     case 0x001B7588: titulo_gancho(c); break;
+    case 0x001C3F10: pega_gancho(c); break;
     case 0x001D6F30: shoulder_motion(c); break;
     case 0x0022FCB4: shoulder_camera(c); break;
     case 0x00187D90:
@@ -1435,6 +1517,14 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x00228184: shoulder_primary_shot(c); break;
     case 0x002283AC: shoulder_extra_pellets(c); break;
     case 0x00227614: case 0x002285E0: shoulder_note_shot(c); break;
+    case 0x00227754:
+        // The native Particle Rifle recharge already fills the chamber. Drive just the pose here.
+        if (c->r[31].uw==0x22809C && c->r[4].uw==SHOULDER_SHOT_STATE && shoulder_is_aiming() &&
+            shoulder_fongling() && shoulder_weapon()==WEAPON_PARTICLE && !g_recarga.ativa) {
+            g_recarga=(struct Recarga){.ativa=1, .feita=1, .som=1, .inicio=g_vsync_count,
+                                     .arma=WEAPON_PARTICLE, .jogador=g_jogador};
+        }
+        break;
     case 0x001D7904: g_cmd_ctx = c; mod_antes_comandos(c->r[4].uw); g_cmd_ctx = NULL; break;   // comandos do quadro -> jogador
     case 0x002277D4:
         if (g_shoulder_aim) {
