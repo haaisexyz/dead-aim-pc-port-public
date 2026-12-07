@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.0.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.3-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.1.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.1.0-alpha)**
 
-> **⚠️ ALPHA 1.0.3 — EXPECT BUGS**
+> **⚠️ ALPHA 1.1.0 (MAJOR UPDATE) — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.0.3 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.1.0 (MAJOR UPDATE) — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -14,9 +14,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.0.3
+### Installing Alpha 1.1.0
 
-1. Download [**DeadAimPort-alpha-1.0.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.3-alpha/DeadAimPort-alpha-1.0.3.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0-alpha/DeadAimPort-alpha-1.1.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -41,6 +41,17 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
 
+### What's new in Alpha 1.1.0 (MAJOR UPDATE)
+
+- **Shoulder-camera weapon animations redone:** the shotgun and the Magnum have new aim, shot and reload animations (the shotgun is loaded shell by shell and pumped after every shot). The Magnum is no longer mistaken for the grenade launcher. The shotgun, grenade launcher and assault rifle line up with the crosshair (the laser starts at the muzzle) and each has its own recoil.
+- **The assault rifle reloads with R** even with rounds left in the magazine.
+- **New save screen** at save points: centred, in the same style as LOAD GAME, with mouse support.
+- **S on stairs** no longer leaves Bruce stuck or spinning.
+- **The in-game music plays**, with separate Music and Effects volumes in **F1 → Audio** and in the game's OPTION screen.
+- **Analog sticks** move Bruce relative to the camera and turn the view in shoulder mode.
+- **Developer mode** (off by default, `dev_cheats=1` in `config/rda.ini`): weapons, ammo, items, teleport, untouchable, frozen enemies and more from an F1 tab.
+- Long guns stay visible while reloading. Experimental GunCon 2 over USB (off by default).
+
 ### Highlights
 
 - Optional over-the-shoulder camera with mouse look, camera-relative **WASD**, side-stepping while aiming, and adjustable field of view.
@@ -63,9 +74,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.0.3
+### Instalação da Alpha 1.1.0
 
-1. Baixe [**DeadAimPort-alpha-1.0.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.3-alpha/DeadAimPort-alpha-1.0.3.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0-alpha/DeadAimPort-alpha-1.1.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -89,6 +100,17 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.1.0 (MAJOR UPDATE)
+
+- **Animações das armas na câmera de ombro refeitas:** a shotgun e a Magnum têm mira, tiro e recarga novos (a shotgun é carregada cartucho a cartucho e bombeada depois de cada tiro). A Magnum não é mais confundida com o lança-granadas. A shotgun, o lança-granadas e o rifle de assalto ficam alinhados com a mira (o laser sai do cano) e cada um tem seu próprio recuo.
+- **O rifle de assalto recarrega no R** mesmo com balas no pente.
+- **Nova tela de salvar** na máquina de escrever: centralizada, no mesmo estilo da LOAD GAME, com mouse.
+- **S na escada** não deixa mais o Bruce travado ou girando.
+- **A música do jogo toca**, com volumes separados de Música e Efeitos em **F1 → Audio** e na tela OPTION do jogo.
+- **Analógicos** movem o Bruce em relação à câmera e giram a visão no modo sobre o ombro.
+- **Modo de desenvolvedor** (desligado por padrão, `dev_cheats=1` no `config/rda.ini`): armas, munição, itens, teleporte, intocável, inimigos congelados e mais numa aba do F1.
+- As armas longas aparecem durante a recarga. GunCon 2 por USB experimental (desligada por padrão).
 
 ### Destaques
 

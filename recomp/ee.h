@@ -121,6 +121,7 @@ extern uint32_t g_abi_watch_fn; extern int32_t g_abi_watch_off;
 // g_cov = 2: função com gancho dos mods (mods.c mod_gancho), chamado na entrada dela
 void mod_gancho(Ctx* c, uint32_t a);
 int mod_keep_ammo(Ctx* c);
+int mod_pula(Ctx* c, uint32_t a);   // 1: skip this game function (dev mode: frozen enemies)
 int mod_replace_gunsight(Ctx* c);
 int mod_replace_hud(Ctx* c, unsigned sprite);
 void mod_scale_player_step(uint32_t player, uint32_t step);

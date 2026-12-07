@@ -61,6 +61,8 @@ unsigned long audio_device_underruns(void)
 }
 #endif
 void audio_volume(float v) { if (v < 0) v = 0; if (v > 1) v = 1; audio_trava(); g_vol_master = v; audio_destrava(); }   // menu F1
+void spu_volumes(float musica, float efeitos);   // spu.c
+void audio_volumes_grupos(float musica, float efeitos) { audio_trava(); spu_volumes(musica, efeitos); audio_destrava(); }   // menu F1: música / efeitos
 
 // controle de fluxo: cada bloco de 1 KB (256 amostras por canal) só toca de novo depois que o jogo o
 // reescreveu. Se o jogo atrasar, o som espera (silêncio curto) em vez de repetir dados velhos — os

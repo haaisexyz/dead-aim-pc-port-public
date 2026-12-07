@@ -210,7 +210,9 @@ static inline void write_tracked(int psm, uint32_t bp, uint32_t bw, uint32_t x, 
     }
 }
 
-void gs_exec_upload(const uint8_t* src, uint32_t bytes)
+static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes);
+void gs_exec_upload(const uint8_t* src, uint32_t bytes) { extern long long gq_t0(void); extern void gq_acc(int, long long); long long t = gq_t0(); gs_exec_upload_0(src, bytes); gq_acc(4, t); }
+static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes)
 {
     uint32_t dbp = (gs.bitbltbuf >> 32) & 0x3FFF, dbw = (gs.bitbltbuf >> 48) & 0x3F, dpsm = (gs.bitbltbuf >> 56) & 0x3F;
     uint32_t dsax = (gs.trxpos >> 32) & 0x7FF, dsay = (gs.trxpos >> 48) & 0x7FF;

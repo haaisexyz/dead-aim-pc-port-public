@@ -492,6 +492,8 @@ def main():
                 body.append('    EE_TRACE(0x%08X); NATIVO_GANCHO(0x%08X); ABI_ENTER(0x%08X);' % (a, a, a))
                 if a == 0x00238388:  # SLUS-20669 shot consumption, preserves the success return
                     body.append('    if (mod_keep_ammo(c)) { ABI_EXIT; return; }')
+                if a == 0x00210008:  # CActorEnemy::onMove: dev mode freezes enemies (mods.c mod_pula)
+                    body.append('    if (mod_pula(c, 0x%08X)) { ABI_EXIT; return; }' % a)
                 if a == 0x001528A4:
                     body.append('    if (mod_replace_gunsight(c)) { ABI_EXIT; return; }')
                 elif name.startswith("CKzSprite_") and name.endswith("_vfunc_6"):

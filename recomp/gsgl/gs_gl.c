@@ -553,12 +553,23 @@ static void attach_depth(GLuint fbo, GLuint dt)
 #ifndef GL_HALF_FLOAT
 #define GL_HALF_FLOAT 0x140B
 #endif
-enum { GPOOL = 64, RTPOOL = 24, AQ_MAX = 400 };
+enum { GPOOL = 64, RTPOOL = 24, AQ_MAX = 1000, P8POOL = 512 };
+static int gq_ligado(void);
 #define POOL_MAX_BYTES ((size_t)160 << 20)
 static struct { GLuint tex; GLenum fmt; int w, h; } gpool[GPOOL];
 static int gpool_n; static size_t gpool_bytes;
 static struct { GLuint tex, fbo; int w, h; } rtpool[RTPOOL];
 static int rtpool_n; static size_t rtpool_bytes;
+/* RGBA8 textures of the decoded-texture cache (tex_get), 2026-12-06: creating one (glGenTextures + glTexImage2D)
+   cost ~50 us in the driver, 55 of them on the first frame of a room (2.8 ms). Evicted ones come back here (at the
+   next frame, as gs_tex_delete) and are taken again by size; the sizes the last session made are created during the
+   logos ('c' lines in aquece_gl.txt). OFF by default, RDA_TEXCACHE_POOL=1 turns it on: it cut the render thread's
+   work on a room's first frame (texture cache 3.8 -> 1.2 ms) but not the frame interval (room 2 of stage 1: 21.2-21.7 ms
+   without, 22.0-22.9 with, 4 runs each), which follows when the game's frame arrives. */
+#define P8_MAX_BYTES ((size_t)96 << 20)
+static struct { GLuint tex; int w, h; } p8[P8POOL];
+static int p8_n; static size_t p8_bytes;
+static struct { GLuint tex; int w, h; } *d8; static size_t nd8, cd8;
 static struct { char k; unsigned fmt; int w, h; float s; } aq[AQ_MAX];
 static int aq_n, aq_lido;
 static size_t px_bytes(GLenum fmt, int w, int h) { return (size_t)w * h * (fmt == GL_RGBA16F ? 8 : 4); }
@@ -571,7 +582,7 @@ static void aq_le(void)
     if (!(f = pc_fopen(p, "r"))) return;
     while (aq_n < AQ_MAX && fgets(linha, sizeof linha, f)) {
         char k; unsigned fmt; int w, h; float s;
-        if (sscanf(linha, "%c %u %d %d %f", &k, &fmt, &w, &h, &s) == 5 && (k == 'r' || k == 't') && w > 0 && h > 0 && w <= 8192 && h <= 8192)
+        if (sscanf(linha, "%c %u %d %d %f", &k, &fmt, &w, &h, &s) == 5 && (k == 'r' || k == 't' || k == 'c') && w > 0 && h > 0 && w <= 8192 && h <= 8192)
             { aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = s; aq_n++; }
     }
     fclose(f);
@@ -629,8 +640,43 @@ static GLuint gpool_get(GLenum fmt, int w, int h)
             return t;
         }
     aq_anota('t', fmt, w, h);
+    if (gq_ligado()) { extern unsigned long g_vsync_count; fprintf(stderr, "[gpool] novo v%lu fmt %u %dx%d (estoque %d, %zu MB)\n", g_vsync_count, (unsigned)fmt, w, h, gpool_n, gpool_bytes >> 20); }
     return gpool_new(fmt, w, h);
 }
+static GLuint p8_new(int w, int h)
+{
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
+static void p8_put(GLuint t, int w, int h)
+{
+    const size_t b = (size_t)w * h * 4;
+    if (!t) return;
+    if (b > P8_MAX_BYTES) { glDeleteTextures(1, &t); return; }
+    while (p8_n && (p8_n == P8POOL || p8_bytes + b > P8_MAX_BYTES)) {
+        glDeleteTextures(1, &p8[0].tex); p8_bytes -= (size_t)p8[0].w * p8[0].h * 4;
+        memmove(&p8[0], &p8[1], (size_t)--p8_n * sizeof p8[0]);
+    }
+    p8[p8_n].tex = t; p8[p8_n].w = w; p8[p8_n].h = h; p8_n++; p8_bytes += b;
+}
+static GLuint p8_get(int w, int h)
+{
+    for (int i = p8_n - 1; i >= 0; i--)
+        if (p8[i].w == w && p8[i].h == h) {
+            GLuint t = p8[i].tex;
+            p8_bytes -= (size_t)w * h * 4;
+            memmove(&p8[i], &p8[i + 1], (size_t)(--p8_n - i) * sizeof p8[0]);
+            return t;
+        }
+    aq_anota('c', GL_RGBA8, w, h);
+    return p8_new(w, h);
+}
+static int p8_antigo(void) { static int v = -1; if (v < 0) v = SDL_getenv("RDA_TEXCACHE_POOL") == NULL; return v; }   /* off by default: see above */
 static void rtpool_new(int w, int h, GLuint* tex, GLuint* fbo)
 {
     glGenTextures(1, tex);
@@ -663,6 +709,7 @@ static int rtpool_get(int w, int h, GLuint* tex, GLuint* fbo)
             return 1;
         }
     aq_anota('r', GL_RGBA16F, w, h);
+    if (gq_ligado()) { extern unsigned long g_vsync_count; fprintf(stderr, "[rtpool] novo v%lu %dx%d (estoque %d, %zu MB)\n", g_vsync_count, w, h, rtpool_n, rtpool_bytes >> 20); }
     rtpool_new(w, h, tex, fbo);
     return 0;
 }
@@ -685,6 +732,15 @@ static void pools_aquece(void)
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor(0, 0, 0, 0);
     for (int i = 0; i < aq_n; i++) {
+        if (aq[i].k == 'c') {   /* (any scale: the decoded textures keep the GS size) */
+            if (p8_antigo() || p8_n == P8POOL || p8_bytes + (size_t)aq[i].w * aq[i].h * 4 > P8_MAX_BYTES) continue;
+            GLuint t = p8_new(aq[i].w, aq[i].h);
+            if (!tmp_fbo) glGenFramebuffers(1, &tmp_fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, tmp_fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0); glClear(GL_COLOR_BUFFER_BIT); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+            p8_put(t, aq[i].w, aq[i].h); n++;
+            continue;
+        }
         if (aq[i].s != g_scale) continue;
         if (aq[i].k == 'r') {
             if (rtpool_n == RTPOOL || rtpool_bytes + px_bytes(GL_RGBA16F, aq[i].w, aq[i].h) > POOL_MAX_BYTES) continue;
@@ -866,7 +922,12 @@ static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int 
     return 1;
 }
 
-static void rt_load_rows(RenderTarget* rt, int y0, int y1)
+/* RDA_GPU_QUADROS: time per frame in the render thread's slow paths (gq_t0 / gq_acc, gs_gl.c): 0 rt_load_rows,
+   1 texture cache miss, 2 native texture decode, 3 HD pack note, 4 GS memory upload */
+long long gq_t0(void); void gq_acc(int k, long long t0);
+static void rt_load_rows_0(RenderTarget* rt, int y0, int y1);
+static void rt_load_rows(RenderTarget* rt, int y0, int y1) { long long t = gq_t0(); rt_load_rows_0(rt, y0, y1); gq_acc(0, t); }
+static void rt_load_rows_0(RenderTarget* rt, int y0, int y1)
 {
     /* port do Dead Aim: as recargas acontecem de 5 a 7 vezes por quadro nas salas com o efeito de luz/brilho
        (o jogo carrega texturas a cada quadro na memória dos alvos). Antes cada uma convertia os pixels para
@@ -1357,20 +1418,25 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
             t->last_use = frame_no; *out_w = t->w; *out_h = t->h; return t->tex;
         }
     }
+    long long tq = gq_t0();
     {
         for (int i = 0; i < MAX_TEX; i++) if (!texcache[i].used) { e = &texcache[i]; break; }
         if (!e) {
             e = &texcache[0];
             for (int i = 1; i < MAX_TEX; i++) if (texcache[i].last_use < e->last_use) e = &texcache[i];
         }
-        if (e->tex) gs_tex_delete(e->tex);
+        if (e->tex && p8_antigo()) gs_tex_delete(e->tex);
+        else if (e->tex) {   /* back to the pool at the next frame (a batched draw may still use it) */
+            if (nd8 == cd8) { cd8 = cd8 ? cd8 * 2 : 64; d8 = realloc(d8, cd8 * sizeof *d8); }
+            d8[nd8].tex = e->tex; d8[nd8].w = e->w; d8[nd8].h = e->h; nd8++;
+        }
         memset(e, 0, sizeof(*e));
-        glGenTextures(1, &e->tex);
+        if (p8_antigo()) glGenTextures(1, &e->tex);
     }
     {
         uint32_t* px = malloc(w * h * 4);
         stat_decodes++; stat_decode_px += w * h;
-        gs_decode_texture(tex0, texa, w, h, px);
+        { long long td = gq_t0(); gs_decode_texture(tex0, texa, w, h, px); gq_acc(3, td); }   /* (k3: also the decode of a cache miss) */
         {
             static const char* dd; static int chk, ndump;
             if (!chk++) dd = SDL_getenv("RECVX_DUMP_TEX");
@@ -1382,12 +1448,20 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
                 SDL_DestroySurface(sf);
             }
         }
-        glBindTexture(GL_TEXTURE_2D, e->tex);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (p8_antigo()) {
+            glBindTexture(GL_TEXTURE_2D, e->tex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        } else {
+            e->tex = p8_get((int)w, (int)h);
+            glBindTexture(GL_TEXTURE_2D, e->tex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        }
         free(px);
         hdpack_note(e->tex, tex0, texa, 0);   /* (only native textures carry tags) */
     }
+    gq_acc(1, tq);
     e->used = 1; e->tex0_key = key; e->texa = texa; e->clut_hash = ch; e->page0 = page0; e->page1 = page1;
     e->content = content; e->w = (int)w; e->h = (int)h; e->last_use = frame_no;
     *out_w = e->w; *out_h = e->h;
@@ -2816,9 +2890,10 @@ void gs_draw_primitive(int type, const GsVertex* v, int count, const GsContext* 
         inventory_window_frame = frame_no;
     // The inventory's full-screen background sprite, before the game draws its labels and items.
     // The load and save screens draw the same texture with their own layout: they keep the game's art.
-    extern int inv_visivel(void), opt_nativa(void), opt_saindo(void);
+    extern int inv_visivel(void), opt_nativa(void), opt_saindo(void), carga_nativa(void), carga_ocupada(void);
     if (__atomic_load_n(&g_port_hud,__ATOMIC_RELAXED) && __atomic_load_n(&g_inventario_aberto,__ATOMIC_RELAXED) &&
-        !opt_nativa() && !opt_saindo() &&   /* (OPTION opened from the inventory: its own backdrop, below) */
+        !opt_nativa() && !opt_saindo() &&
+        !carga_nativa() && !carga_ocupada() &&   /* (the save list at a save point: the port's own panel, below) */   /* (OPTION opened from the inventory: its own backdrop, below) */
         (frame_no - inventory_window_frame > 2 || inv_visivel()) &&
         type==6 && (prim & 0x356)==0x356 && ((c->frame >> 16)&63)==10 &&
         (c->tex0 & 0x3fff)==0x3d00 && ((c->tex0 >> 20)&63)==PSMT4 &&
@@ -3781,6 +3856,78 @@ void gs_movie_bind(uint32_t tbp, int index)
     glBindVertexArray(vao);
 }
 
+
+/* ---------------- RDA_GPU_QUADROS=1 (port test aid, 2026-12-06) ----------------
+   One line per executed frame in logs/gpu_quadros.csv: QueryPerformanceCounter at the frame's start (the
+   same clock as frames.csv), VSync, CPU ms of the render thread for the frame, GPU ms of its commands, how
+   long its first command waited in the GPU queue (GPU start - CPU start) and how long after the CPU end the
+   GPU finished. Timestamp queries in a ring of 32, read back once available (no stall). */
+__declspec(dllimport) int __stdcall QueryPerformanceCounter(long long*);
+typedef void (GLAPIENTRY *PFN_GetInteger64v)(GLenum, int64_t*);
+static struct { int on; FILE* f; GLuint q[32][2]; long long qpc0[32], qpc1[32], oc0[32], oc1[32], ac0[32][5], ac1[32][5]; int nc0[32][5], nc1[32][5]; int64_t gl0[32]; unsigned long vs[32]; int used[32], slot;
+                PFN_QueryCounter counter; PFN_GetQueryObjectui64v get64; PFN_GetQueryObjectiv geti; PFN_GetInteger64v get_i64; } gq;
+static void gq_collect(int s, int wait)
+{
+    GLint avail = 1; uint64_t t0, t1; extern long long g_qpc_freq_gq;
+    if (!gq.used[s]) return;
+    if (!wait) gq.geti(gq.q[s][1], GL_QUERY_RESULT_AVAILABLE, &avail);
+    if (!avail) return;
+    gq.get64(gq.q[s][0], GL_QUERY_RESULT, &t0); gq.get64(gq.q[s][1], GL_QUERY_RESULT, &t1);
+    {
+        const double cpu = (gq.qpc1[s] - gq.qpc0[s]) * 1000.0 / (double)g_qpc_freq_gq;
+        fprintf(gq.f, "%lld,%lu,%.3f,%.3f,%.3f,%.3f,%.3f", gq.qpc0[s], gq.vs[s], cpu, (t1 - t0) / 1e6, ((int64_t)t0 - gq.gl0[s]) / 1e6, ((int64_t)t1 - gq.gl0[s]) / 1e6 - cpu,
+                (gq.oc1[s] - gq.oc0[s]) * 1000.0 / (double)g_qpc_freq_gq);
+        for (int k = 0; k < 5; k++) fprintf(gq.f, ",%.3f,%d", (gq.ac1[s][k] - gq.ac0[s][k]) * 1000.0 / (double)g_qpc_freq_gq, gq.nc1[s][k] - gq.nc0[s][k]);
+        fputc('\n', gq.f);
+    }
+    gq.used[s] = 0;
+}
+long long g_qpc_freq_gq = 1;
+static long long gq_ac[5]; static int gq_nc[5];
+static int gq_ligado(void) { return gq.on; }
+long long gq_t0(void) { long long t = 0; if (gq.on) QueryPerformanceCounter(&t); return t; }
+void gq_acc(int k, long long t0) { long long t; if (!t0) return; QueryPerformanceCounter(&t); gq_ac[k] += t - t0; gq_nc[k]++; }
+long long g_gs_ocioso;   /* QPC ticks the render thread spent waiting for the game (gs_thread.c) */
+static void gq_begin(void)
+{
+    static int init;
+    if (!init++) {
+        __declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long*);
+        if (!SDL_getenv("RDA_GPU_QUADROS")) return;
+        gq.counter = (PFN_QueryCounter)SDL_GL_GetProcAddress("glQueryCounter");
+        gq.get64 = (PFN_GetQueryObjectui64v)SDL_GL_GetProcAddress("glGetQueryObjectui64v");
+        gq.geti = (PFN_GetQueryObjectiv)SDL_GL_GetProcAddress("glGetQueryObjectiv");
+        gq.get_i64 = (PFN_GetInteger64v)SDL_GL_GetProcAddress("glGetInteger64v");
+        PFN_GenQueries gen = (PFN_GenQueries)SDL_GL_GetProcAddress("glGenQueries");
+        gq.f = fopen("logs/gpu_quadros.csv", "w");
+        if (!gq.counter || !gq.get64 || !gq.geti || !gq.get_i64 || !gen || !gq.f) return;
+        for (int i = 0; i < 32; i++) gen(2, gq.q[i]);
+        QueryPerformanceFrequency(&g_qpc_freq_gq);
+        fprintf(gq.f, "frequency,%lld\nqpc,vsync,cpu_ms,gpu_ms,fila_ms,fim_apos_cpu_ms,ocioso_ms,rt_load_ms,n,texcache_ms,n,ntex_decode_ms,n,hdpack_ms,n,upload_ms,n\n", g_qpc_freq_gq);
+        gq.on = 1;
+    }
+    if (!gq.on) return;
+    gq_collect(gq.slot, 1);   /* 32 frames ago: long done */
+    gq.get_i64(GL_TIMESTAMP, &gq.gl0[gq.slot]);
+    gq.counter(gq.q[gq.slot][0], GL_TIMESTAMP);
+    QueryPerformanceCounter(&gq.qpc0[gq.slot]);
+    { extern long long g_gs_ocioso; gq.oc0[gq.slot] = g_gs_ocioso; }
+    memcpy(gq.ac0[gq.slot], gq_ac, sizeof gq_ac); memcpy(gq.nc0[gq.slot], gq_nc, sizeof gq_nc);
+    { extern unsigned long g_vsync_count; gq.vs[gq.slot] = g_vsync_count; }
+}
+static void gq_end(void)
+{
+    if (!gq.on) return;
+    gq.counter(gq.q[gq.slot][1], GL_TIMESTAMP);
+    QueryPerformanceCounter(&gq.qpc1[gq.slot]);
+    { extern long long g_gs_ocioso; gq.oc1[gq.slot] = g_gs_ocioso; }
+    memcpy(gq.ac1[gq.slot], gq_ac, sizeof gq_ac); memcpy(gq.nc1[gq.slot], gq_nc, sizeof gq_nc);
+    gq.used[gq.slot] = 1;
+    gq.slot = (gq.slot + 1) & 31;
+    for (int i = 1; i < 16; i++) gq_collect((gq.slot + i) & 31, 0);
+    if ((gq.slot & 15) == 0) fflush(gq.f);
+}
+
 /* ---------------- presentation (render thread) ---------------- */
 
 static int snapshot_valid, final_dumped, interp_dumped;
@@ -3788,6 +3935,7 @@ static int snapshot_valid, final_dumped, interp_dumped;
 /* frame boundary: resolution / widescreen changes are applied between frames */
 void gs_frame_begin(void)
 {
+    gq_begin();
     gt_exec_begin();
     menu_items_publish();
     memcpy(previous_target_draws, target_draws, sizeof target_draws);
@@ -3799,6 +3947,8 @@ void gs_frame_begin(void)
         if (n) glDeleteTextures((GLsizei)n, doomed);
         ndoomed = 0;
     }
+    for (size_t i = 0; i < nd8; i++) { hdpack_forget(d8[i].tex); p8_put(d8[i].tex, d8[i].w, d8[i].h); }
+    nd8 = 0;
     cpool_trim(120);
     nreloads = 0;
     mv_tbp = UINT32_MAX;   /* a movie frame binds it again (EV_MOVIE) */
@@ -3925,6 +4075,7 @@ void gs_frame_executed(int interpolate, int direct_present)
     stat_prims_tot += stat_prims; stat_flushes_tot += stat_flushes;
     stat_prims = stat_flushes = 0;
     gpu_fence_set();
+    gq_end();
     gt_exec_end();
 }
 

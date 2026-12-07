@@ -169,11 +169,17 @@ int iop_rpc(uint32_t sid, uint32_t fno, uint32_t send, uint32_t ssize, uint32_t 
         if (sum != lastsum) { lastsum = sum; extern unsigned long g_vsync_count; fprintf(stderr, "[ez] v%lu fn%u:", g_vsync_count, fno); int shown = 0; for (uint32_t i = 0; i < ssize && i < 8192 && shown < 48; i += 4) { uint32_t w = rd32(send + i); if (w) { fprintf(stderr, " [%X]=%08X", i, w); shown++; } } fprintf(stderr, "\n"); }
     }
     if (sid == 0x76510600 && RDA_ENV("RDA_EZLOG")) { extern unsigned long g_vsync_count; static uint32_t l0, l1; uint32_t a = rd32(send), b = rd32(send + 4); if (a != l0 || b != l1 || fno != 2) { l0 = a; l1 = b; fprintf(stderr, "[s76] v%lu fn%u: %08X %08X %08X %08X %08X %08X %08X %08X\n", g_vsync_count, fno, rd32(send), rd32(send+4), rd32(send+8), rd32(send+12), rd32(send+16), rd32(send+20), rd32(send+24), rd32(send+28)); } }
+    if (sid == 0x76510600 && fno == 5 && ssize >= 6)
+    {   // the game's 6 configuration bytes for the gun: to a real GunCon 2 when one is open (guncon_usb.c)
+        extern void guncon_usb_config(const uint8_t c[6]); uint8_t c[6];
+        for (int i = 0; i < 6; i++) c[i] = rd8(send + i);
+        guncon_usb_config(c);
+    }
     if (sid == 0x76510600 && fno == 2 && recv && rsize >= 8)
     {   // USBGUN.IRX (GunCon2): with the light-gun mode on, the PC pointer answers the poll (mods.c)
-        extern int lightgun_report(uint8_t out[8]);
+        extern int lightgun_report(uint8_t out[8]); extern int guncon_usb_relato(uint8_t out[8]);
         uint8_t r[8];
-        if (!lightgun_report(r)) memset(r, 0, sizeof r);
+        if (!guncon_usb_relato(r) && !lightgun_report(r)) memset(r, 0, sizeof r);   // a real GunCon 2 first (guncon_usb.c)
         for (uint32_t i = 0; i < sizeof r; ++i) wr8(recv + i, r[i]);
         for (uint32_t i = sizeof r; i < rsize; ++i) wr8(recv + i, 0);
         return 0;

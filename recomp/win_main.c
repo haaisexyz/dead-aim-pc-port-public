@@ -65,7 +65,7 @@ static int g_aim_laser;
 static void gsgl_opcoes(void) { gsgl_cfg_escala = g_ri; gsgl_cfg_aa = g_raa; gsgl_cfg_dith = g_rdith; gsgl_cfg_brilho = g_rbri; gsgl_cfg_contraste = g_rcon; gsgl_cfg_gama = g_rgam; }
 volatile int g_ws_atual = -1;   // proporção escolhida (lida pela thread do jogo: projeção 3D, mods.c)
 int g_progressivo = 1;   // ee_rt.c: full-height progressive display buffer (config progressivo=, env RDA_PROGRESSIVO)
-static int g_ws = 1, g_fs = 2, g_escala = 4, g_nitidez = 25, g_aa = 1, g_vsync = 1, g_volume = 100, g_threads_cfg, g_vu1par_cfg = -1, g_entrelacado;
+static int g_ws = 1, g_fs = 2, g_escala = 4, g_nitidez = 25, g_aa = 1, g_vsync = 1, g_volume = 100, g_vol_musica = 100, g_vol_efeitos = 100, g_threads_cfg, g_vu1par_cfg = -1, g_entrelacado;
 // Sharpening strength the filters really use: half of the bar's value. At the old full strength (NIS/FSR at
 // their maximum) every edge of the HD-pack textures got a dark/bright halo and surfaces looked painted.
 static float nitidez_efetiva(void) { return g_nitidez / 100.f * 0.5f; }
@@ -79,7 +79,7 @@ static int g_crosshair_color, g_crosshair_size = 100;
 static uint32_t g_crosshair[3];
 static PortHud g_hud_frames[3];
 #define WM_MENU_APLICA (WM_APP + 7)   // mudanças que mexem na janela: feitas fora do desenho
-void audio_volume(float v);
+void audio_volume(float v); void audio_volumes_grupos(float musica, float efeitos);
 extern volatile unsigned long g_flip_count;
 static char g_root[MAX_PATH];
 extern volatile uint32_t g_host_pad;   // botões do controle no formato do PS2 (lido pelo servidor de controle)
@@ -1749,7 +1749,7 @@ static void menu_aplicou(int item)
 {
     switch (item)
     {
-    case MENU_VOL: audio_volume(g_volume / 100.f); break;
+    case MENU_VOL: audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f); break;
     case MENU_RENDER: gsgl_opcoes(); break;
     case MENU_TELA: g_ws_atual = gsgl_cfg_wide = g_ws; break;
     case MENU_BESQ: g_bind_esq = g_bot_bit[g_mi_esq & 7]; break;
@@ -1757,6 +1757,16 @@ static void menu_aplicou(int item)
     case MENU_FS: PostMessage(g_wnd, WM_MENU_APLICA, 1, g_mi_fs); return;   // tela cheia: fora do desenho (salva lá)
     }
     salva_config();
+}
+// OPTION's volume rows (mods.c): the same values as F1 -> Audio, saved the same way
+int opt_vol_le(int qual) { return qual == 0 ? g_volume : qual == 1 ? g_vol_musica : g_vol_efeitos; }
+int opt_vol_muda(int qual, int delta)
+{
+    int* v = qual == 0 ? &g_volume : qual == 1 ? &g_vol_musica : &g_vol_efeitos;
+    int n = *v + delta; n = n < 0 ? 0 : n > 100 ? 100 : n;
+    if (n == *v) return 0;
+    *v = n; menu_aplicou(MENU_VOL);
+    return 1;
 }
 static void menu_fechar(void) { PostMessage(g_wnd, WM_MENU_APLICA, 2, 0); }
 static void menu_imgui(int W, int H)
@@ -1769,11 +1779,12 @@ static void menu_imgui(int W, int H)
     c.cheats = mod_cheats; c.set_cheats = mod_set_cheats;
     extern int mod_move_speed(void); extern void mod_set_move_speed(int);
     c.move_speed = mod_move_speed; c.set_move_speed = mod_set_move_speed;
-    c.volume = &g_volume; c.fps_on = &g_fps_on; c.ws = &g_ws; c.fs = &g_mi_fs; c.escala = &g_escala; c.nitidez = &g_nitidez; c.aa = &g_aa;
+    c.volume = &g_volume; c.vol_musica = &g_vol_musica; c.vol_efeitos = &g_vol_efeitos; c.fps_on = &g_fps_on; c.ws = &g_ws; c.fs = &g_mi_fs; c.escala = &g_escala; c.nitidez = &g_nitidez; c.aa = &g_aa;
     c.vsync = &g_vsync; c.threads = &g_threads_cfg; c.vu1par = &g_vu1par_cfg; c.entrel = &g_entrelacado;
     c.bot_nomes = g_bot_nome; c.n_bot = 8;
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens; c.mouse_separado = &g_mouse_separado; c.mira_moderna = &g_mira_moderna; c.mira_sens = &g_mira_sens;
       extern int g_mouse_girar; c.mouse_girar = &g_mouse_girar; }
+    { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; c.stick_sens = &g_stick_sens; c.stick_inv = &g_stick_inv; c.stick_camera = &g_stick_camera; }
     c.res_int = &g_ri; c.texturas_hd = &g_texturas_hd; c.aa_r = &g_raa; c.dith = &g_rdith; c.brilho = &g_rbri; c.contraste = &g_rcon; c.gama = &g_rgam;
     c.aim_laser = &g_aim_laser;
     c.crosshair_style = &crosshair_style;
@@ -2224,6 +2235,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
             imgui_carga(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
         }
     }
+    if (!g_menu && g_imgui_ok) { extern void imgui_dev_overlay(int, int); glViewport(0, 0, W, H); imgui_dev_overlay(W, H); }   // dev mode overlay (menu_dev.inc)
     if (g_menu) { if (g_imgui_ok) { glViewport(0, 0, W, H); menu_imgui(W, H); } else if (g_font) menu_desenha_gl(W, H); }
     else if (g_menu_cursor)
     {   // the game's menus with the port's pointer: QUIT GAME in the bottom right corner, then the pointer
@@ -2261,7 +2273,23 @@ static int intervalo_vsync(void)
     }
     return n;
 }
+// RDA_GPU_QUADROS=1: logs/apresenta.csv, one line per window image: QPC at the start, ms composing it (GL, the
+// interop lock included), ms in Present, the result (1 shown, -1 still drawing, 0 failed)
+static FILE* g_apresenta_csv; static int g_apresenta_on = -1;
+static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const uint32_t* frame, int fw, int fh, GLuint src);
+static LARGE_INTEGER g_ap_t1; static int g_ap_res;
 static void gl_present(int W, int H, int ox, int oy, int dw, int dh, const uint32_t* frame, int fw, int fh, GLuint src)
+{
+    if (g_apresenta_on < 0) { g_apresenta_on = getenv("RDA_GPU_QUADROS") != NULL;
+        if (g_apresenta_on) { char p[MAX_PATH * 2]; snprintf(p, sizeof p, "%s\\logs\\apresenta.csv", g_root); g_apresenta_csv = fopen(p, "w"); if (g_apresenta_csv) fprintf(g_apresenta_csv, "qpc,compor_ms,present_ms,resultado\n"); else g_apresenta_on = 0; } }
+    if (!g_apresenta_on) { gl_present_real(W, H, ox, oy, dw, dh, frame, fw, fh, src); return; }
+    LARGE_INTEGER t0, t2, f; QueryPerformanceCounter(&t0); g_ap_t1 = t0; g_ap_res = 9;
+    gl_present_real(W, H, ox, oy, dw, dh, frame, fw, fh, src);
+    QueryPerformanceCounter(&t2); QueryPerformanceFrequency(&f);
+    fprintf(g_apresenta_csv, "%lld,%.3f,%.3f,%d\n", (long long)t0.QuadPart, (g_ap_t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, (t2.QuadPart - g_ap_t1.QuadPart) * 1000.0 / f.QuadPart, g_ap_res);
+    { static int n; if ((++n & 63) == 0) fflush(g_apresenta_csv); }
+}
+static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const uint32_t* frame, int fw, int fh, GLuint src)
 {
     g_img_x = ox; g_img_y = oy; g_img_w = dw; g_img_h = dh;
     if (g_dx_output == 12) {
@@ -2277,8 +2305,10 @@ static void gl_present(int W, int H, int ox, int oy, int dw, int dh, const uint3
     if (g_dx_output == 11 && dx11_begin(W, H, &g_output_fbo)) {
         gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
         g_output_fbo = 0;
+        if (g_apresenta_on > 0) QueryPerformanceCounter(&g_ap_t1);
         const int result = dx11_present(ox, oy, dw, dh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0));
         if (result < 0) g_dx_redraw = 1;
+        g_ap_res = result;
         if (result) return;
     }
     if (g_dx_output == 11) {
@@ -2332,7 +2362,7 @@ static void salva_config(void)
                                           "resolucao_interna=", "aa_renderizador=", "dithering=", "brilho=", "contraste=", "gama=", "texturas_hd=",
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
-                                          "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=" };
+                                          "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -2342,7 +2372,8 @@ static void salva_config(void)
     snprintf(val[32], 64, "%d", g_modern_look); snprintf(val[33], 64, "%d", g_dx_sharpen); snprintf(val[34], 64, "2"); snprintf(val[35], 64, "0");
     snprintf(val[22], 64, "%d", g_texturas_hd);
     { extern int g_shoulder_aim; snprintf(val[36], 64, "%d", g_ombro_cfg < 0 ? g_shoulder_aim : g_ombro_cfg); }
-    snprintf(val[37], 64, "%d", g_ui_sons);
+    snprintf(val[37], 64, "%d", g_ui_sons); snprintf(val[43], 64, "%d", g_vol_musica); snprintf(val[44], 64, "%d", g_vol_efeitos);
+    { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; snprintf(val[40], 64, "%.2f", g_stick_sens); snprintf(val[41], 64, "%d", g_stick_inv); snprintf(val[42], 64, "%d", g_stick_camera); }
     { extern int g_cam_fov, g_cam_moveis; snprintf(val[38], 64, "%d", g_cam_fov); snprintf(val[39], 64, "%d", g_cam_moveis); }
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens;
       snprintf(val[23], 64, "%d", g_mouse_separado); snprintf(val[24], 64, "Segurar");
@@ -2736,6 +2767,9 @@ static void read_config(void)
             int k = atoi(line + 4); const char* eq = strchr(line, '=');
             if (k >= 0 && k < 12 && eq) { snprintf(g_tecla_nome[k], sizeof g_tecla_nome[k], "%s", eq + 1); size_t n = strlen(g_tecla_nome[k]); while (n && (g_tecla_nome[k][n - 1] == '\r' || g_tecla_nome[k][n - 1] == '\n' || g_tecla_nome[k][n - 1] == ' ')) g_tecla_nome[k][--n] = 0; }
         }
+        if (!strncmp(line, "stick_sens=", 11)) { extern float g_stick_sens; float v = (float)atof(line + 11); if (v > 0.05f && v < 5.f) g_stick_sens = v; }
+        if (!strncmp(line, "stick_inverter_y=", 17)) { extern int g_stick_inv; g_stick_inv = atoi(line + 17) != 0; }
+        if (!strncmp(line, "stick_camera=", 13)) { extern int g_stick_camera; g_stick_camera = atoi(line + 13) != 0; }
         if (!strncmp(line, "mira_sens=", 10)) { extern float g_mira_sens; float v = (float)atof(line + 10); if (v > 0.05f && v < 10.f) g_mira_sens = v; }
         if (!strncmp(line, "mouse_tiro_separado=", 20)) { extern int g_mouse_separado; g_mouse_separado = atoi(line + 20) != 0; }
         if (!strncmp(line, "texturas_hd=", 12)) g_texturas_hd = atoi(line + 12) != 0;
@@ -2750,10 +2784,14 @@ static void read_config(void)
         if (!strncmp(line, "nitidez=", 8)) { int v = atoi(line + 8); if (v >= 0 && v <= 100) g_nitidez = v; }
         if (!strncmp(line, "vsync=0", 7)) g_vsync = 0;
         if (!strncmp(line, "volume=", 7)) { int v = atoi(line + 7); if (v >= 0 && v <= 100) g_volume = v; }
+        if (!strncmp(line, "volume_musica=", 14)) { int v = atoi(line + 14); if (v >= 0 && v <= 100) g_vol_musica = v; }
+        if (!strncmp(line, "volume_efeitos=", 15)) { int v = atoi(line + 15); if (v >= 0 && v <= 100) g_vol_efeitos = v; }
         if (!strncmp(line, "mouse_sens=", 11)) { float v = (float)atof(line + 11); if (v > 0.01f && v < 20.f) g_mouse_sens = v; }
         if (!strncmp(line, "mouse_inverter_y=1", 18)) g_mouse_inv = 1;
         if (!strncmp(line, "mouse=0", 7)) g_mouse_on = 0;
         if (!strncmp(line, "lightgun=", 9)) g_lightgun = atoi(line + 9) != 0;
+        if (!strncmp(line, "guncon_usb=", 11)) { extern int g_guncon_usb; g_guncon_usb = atoi(line + 11) != 0; }
+        if (!strncmp(line, "dev_cheats=", 11)) { extern int g_dev_cheats; g_dev_cheats = atoi(line + 11) != 0; }
         if (!strncmp(line, "fps=0", 5)) g_fps_on = 0;
         if (!strncmp(line, "threads_desenho=", 16) && atoi(line + 16) > 0) { static char tb[40]; g_threads_cfg = atoi(line + 16); snprintf(tb, sizeof tb, "RDA_THREADS_GS=%d", g_threads_cfg); _putenv(tb); }   // "auto" = automático
         if (!strncmp(line, "mouse_esquerdo=", 15) || !strncmp(line, "mouse_direito=", 14))
@@ -2990,6 +3028,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         static char ce0[MAX_PATH * 2 + 32]; char d0[MAX_PATH * 2]; snprintf(d0, sizeof d0, "%s\\disco\\vu0", g_root); CreateDirectoryA(d0, 0); snprintf(ce0, sizeof ce0, "RDA_VU0_COLETA=%s", d0); if (!getenv("RDA_VU0_COLETA")) _putenv(ce0);
     }
     fprintf(stderr, "[win] ISO: %s\n", g_iso);
+    { extern int g_dev_cheats; const char* e = getenv("RDA_DEV"); if (e) g_dev_cheats = atoi(e) != 0;
+      if (g_dev_cheats) fprintf(stderr, "[dev] developer mode on (dev_cheats=1): F1 has a Dev tab\n"); }
     const char* lightgun_env = getenv("RDA_LIGHTGUN");
     if (lightgun_env) g_lightgun = atoi(lightgun_env) != 0;
     if (g_lightgun)
@@ -2998,6 +3038,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         if (g_ombro_cfg < 0) g_ombro_cfg = g_shoulder_aim;
         g_shoulder_aim = 0;
         fprintf(stderr, "[gun] absolute pointer enabled\n");
+    }
+    {   // a real GunCon 2 over WinUSB (guncon_usb.c; off by default, not validated with a real gun)
+        extern int g_guncon_usb; extern void guncon_usb_inicia(void); const char* e = getenv("RDA_GUNCON_USB");
+        if (e) g_guncon_usb = atoi(e) != 0;
+        if (g_guncon_usb) { if (g_ombro_cfg < 0) g_ombro_cfg = g_shoulder_aim; g_shoulder_aim = 0; fprintf(stderr, "[guncon-usb] ligada: procurando a GunCon 2 por WinUSB\n"); guncon_usb_inicia(); }
     }
     HMODULE xi = carrega_xinput();
 
@@ -3018,7 +3063,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (teste_fundo) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
     { RAWINPUTDEVICE rid = { 1, 2, 0, g_wnd }; RegisterRawInputDevices(&rid, 1, sizeof rid); }   // mouse bruto (sem aceleração do Windows)
     if (GetForegroundWindow() == g_wnd) prende_mouse(1);
-    audio_volume(g_volume / 100.f);
+    audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f);
     if (g_fs == 2) { g_fs = 0; tela_cheia(g_wnd, 1); }   // tela_cheia=1 no rda.ini
     gl_init(g_wnd);
     g_port_hud = g_gl_ok && gl_load_framebuffers() && g_imgui_ok;

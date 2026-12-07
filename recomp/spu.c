@@ -199,6 +199,7 @@ static float alvo_vol(Voz* v, int lado, int passo_agora)
 // ------------------------------------------------------------------ pacote do driver de som
 void audio_trava(void); void audio_destrava(void);
 static void ez_packet(uint32_t send, uint32_t ssize);
+static void vs_comando(uint32_t send, uint32_t ssize); static void vs_resposta(uint32_t recv, uint32_t rsize);
 void spu_ez_packet(uint32_t send, uint32_t ssize) { audio_trava(); ez_packet(send, ssize); audio_destrava(); }
 static void ez_packet(uint32_t send, uint32_t ssize)
 {
@@ -220,6 +221,7 @@ static void ez_packet(uint32_t send, uint32_t ssize)
             if (g_log > 0) LOG("[spu] amostras: %X bytes -> SPU2 %06X\n", tam, dest);
         }
     }
+    vs_comando(send, ssize);   // a música (stream VAG): fila, começar/parar, modo e volume dos canais
     uint32_t n = rd32(send);
     uint32_t novos_lsa[2] = {0, 0};
     if (n > (ssize - 0xA0) / 8) n = (ssize - 0xA0) / 8;
@@ -279,6 +281,7 @@ void spu_resposta(uint32_t recv, uint32_t rsize)
             const int nivel = v->ativo && v->fase != F_OFF ? (v->nivel > 0 ? v->nivel : 1) : 0;
             wr16(recv + 8 + (c * 24 + k) * 2, (uint16_t)nivel);
         }
+    vs_resposta(recv, rsize);
     audio_destrava();
 }
 
@@ -290,8 +293,205 @@ static inline float cubica(const float* h, float t)
     float p0 = h[0], p1 = h[1], p2 = h[2], p3 = h[3];
     return p1 + 0.5f * t * (p2 - p0 + t * (2.f * p0 - 5.f * p1 + 4.f * p2 - p3 + t * (3.f * (p1 - p2) + p3 - p0)));
 }
+// ------------------------------------------------------------------ música: stream VAG do EZSOUND (2026-12-06)
+// A música do Dead Aim não passa pelas vozes do pacote: o EZSOUND.IRX ("cavia EzSound driver 1.1") tem um tocador
+// de stream (VagStream*) que o port não tinha, então o jogo pedia a música e nunca recebia onde pôr os dados. O
+// protocolo, lido do IRX (dispatch, tVagStreamPlay, iVagStreamNextTrans) e do lado do jogo (0x16EE08, 0x16F458):
+//  - 4 buffers de 0x40800 bytes na memória do IOP. A resposta lista os livres em +0x68 (quantidade) e +0x6C
+//    (endereços; cada um sai da lista uma vez). O jogo lê do disco um pedaço do bgm.bin (SNDIMAGE.BIN), manda por
+//    DMA da SIF para o buffer e o põe na fila de um dos 2 canais do stream: comando +0x24 (quantidade) e +0x28
+//    (pares canal, endereço).
+//  - Cada pedaço: cabeçalho "FILp" (+0x08 início dos dados, +0x1C canais de áudio = 2, +0x20 distância entre eles,
+//    +0x24 bytes por canal) e um "VAGp" em +0x100 com a taxa em +0x110 (32000). Esquerdo e direito em ADPCM do SPU2.
+//  - Comando +0x18: 1 = começar (só no estado 1), 2 = parar (só no estado 6). +0x1C[canal] modo (1 toca, 2 descarta o
+//    pedaço atual, 0 segura em silêncio), +0x20[canal] volume (0..0x3FFF; o esquerdo só na saída esquerda e o
+//    direito só na direita, como o IRX com stereo = 0).
+//  - O IRX consome os dados em meios-buffers de 0x200 bytes por canal de áudio; quando o pedaço acaba ele volta para
+//    a lista de livres e o próximo da fila entra. Resposta +0x90 + canal*8: tocando, tamanho da fila, bytes restantes
+//    (o jogo vê o canal livre quando os três são 0). +0x7C estado, +0x80 taxa, +0x84 afinação.
+// RDA_MUSICA_ANTIGA=1: sem o stream (como antes: sem música). RDA_MUSICALOG=1: diagnóstico.
+#define VS_BUF0 0x000F0000u
+#define VS_TAM 0x40800u
+typedef struct
+{
+    uint32_t buf; int32_t resta; uint32_t ptr[2]; int naud;
+    uint16_t modo, tocando, vol;
+    uint32_t fila[4]; int fl, fe, fn;
+    uint32_t seg[2]; int seg_resta;                 // meio-buffer tocando agora (endereço no IOP, 0 = silêncio)
+    int32_t s1[2], s2[2]; int16_t amo[2][28]; int pos; float h[2][4]; uint32_t cont;
+    float gl, gr;
+    int ambiente;                                   // pedaço "AmbSt..." (som do lugar) e não música "bg.."
+} VsCanal;
+// Volumes do menu (Audio): música = os pedaços "bg" do stream; efeitos = as vozes do SPU2 e o ambiente
+// ("AmbSt") do stream. Os filmes e o volume geral ficam no audio.c. Mudam com audio_trava (audio.c).
+static float sp_vol_mus = 1.f, sp_vol_efe = 1.f, sp_efe_atual = 1.f;
+void spu_volumes(float musica, float efeitos)
+{   // RDA_VOL_GRUPOS_ANTIGO=1: só o volume geral, como antes
+    if (getenv("RDA_VOL_GRUPOS_ANTIGO")) return;
+    sp_vol_mus = musica < 0 ? 0 : musica > 1 ? 1 : musica; sp_vol_efe = efeitos < 0 ? 0 : efeitos > 1 ? 1 : efeitos;
+}
+static VsCanal VS[2];
+static uint32_t vs_livres[4]; static int vs_nlivres;
+static int vs_estado, vs_ligado = -1, vs_log = -1;
+static int vs_pico[2];
+static uint32_t vs_taxa = 32000, vs_pitch = 0xAAA, vs_int_spu, vs_int_trans;
+
+static void vs_inicia(void)
+{
+    if (vs_ligado >= 0) return;
+    vs_ligado = getenv("RDA_MUSICA_ANTIGA") == NULL; vs_log = getenv("RDA_MUSICALOG") != NULL;
+    memset(VS, 0, sizeof VS);
+    for (int i = 0; i < 4; i++) vs_livres[i] = VS_BUF0 + i * VS_TAM;
+    vs_nlivres = 4; vs_estado = 1;
+}
+static void vs_livre(uint32_t b) { if (b && vs_nlivres < 4) vs_livres[vs_nlivres++] = b; }
+static uint32_t vs_r32(uint32_t a) { uint32_t v; memcpy(&v, g_iop_ram + (a & 0x1FFFFC), 4); return v; }
+static void vs_dados(VsCanal* c)
+{   // VagStreamSetDataSelf
+    const uint32_t b = c->buf, ini = vs_r32(b + 8), passo = vs_r32(b + 0x20);
+    c->resta = (int32_t)vs_r32(b + 0x24);
+    c->naud = (int)vs_r32(b + 0x1C); if (c->naud > 2) c->naud = 2; if (c->naud < 0) c->naud = 0;
+    { const uint8_t* nome = g_iop_ram + ((b + 0x120) & 0x1FFFFF); c->ambiente = (nome[0] | 0x20) == 'a' && (nome[1] | 0x20) == 'm' && (nome[2] | 0x20) == 'b'; }
+    for (int i = 0; i < c->naud; i++) c->ptr[i] = b + ini + i * passo;
+}
+static void vs_proximo(VsCanal* c, int n)
+{   // iVagStreamNextTrans: o próximo meio-buffer de cada canal de áudio
+    c->seg[0] = c->seg[1] = 0; c->seg_resta = n;
+    if (c->buf && c->resta <= 0) { vs_livre(c->buf); c->buf = 0; }
+    if (!c->buf)
+    {
+        if (!c->fn) { c->tocando = 0; c->resta = 0; return; }
+        c->buf = c->fila[c->fl]; c->fl = (c->fl + 1) & 3; c->fn--;
+        vs_dados(c);
+        if (vs_log > 0) { extern unsigned long g_vsync_count; char nome[17]; memcpy(nome, g_iop_ram + ((c->buf + 0x120) & 0x1FFFFF), 16); nome[16] = 0;
+            LOG("[musica] v%lu canal %d: pedaço %06X \"%s\" %d bytes por canal, modo %u vol %X (pico do anterior %d)\n", g_vsync_count, (int)(c - VS), c->buf, nome, c->resta, c->modo, c->vol, vs_pico[c - VS]); vs_pico[c - VS] = 0; }
+    }
+    if (c->modo == 1)
+    {
+        for (int i = 0; i < c->naud; i++) { c->seg[i] = c->ptr[i]; c->ptr[i] += n; }
+        c->resta -= n; c->tocando = 2;
+    }
+    else if (c->modo == 2) { c->resta = 0; c->tocando = 1; }
+}
+static void vs_para_tudo(void)
+{   // estado 8 do tVagStreamPlay: tudo de volta para a lista de livres
+    for (int k = 0; k < 2; k++)
+    {
+        VsCanal* c = &VS[k];
+        if (c->buf) vs_livre(c->buf);
+        while (c->fn) { vs_livre(c->fila[c->fl]); c->fl = (c->fl + 1) & 3; c->fn--; }
+        c->buf = 0; c->resta = 0; c->tocando = 0; c->seg[0] = c->seg[1] = 0; c->seg_resta = 0;
+    }
+    vs_estado = 1;
+}
+static void vs_comando(uint32_t send, uint32_t ssize)
+{
+    vs_inicia();
+    if (!vs_ligado || ssize < 0x48) return;
+    uint32_t n = rd32(send + 0x24); if (n > 4) n = 4;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        const uint32_t k = rd32(send + 0x28 + i * 8) & 1, b = rd32(send + 0x2C + i * 8);
+        VsCanal* c = &VS[k];
+        if (c->fn < 4) { c->fila[c->fe] = b; c->fe = (c->fe + 1) & 3; c->fn++; }
+    }
+    const uint32_t cmd = rd32(send + 0x18);
+    if (cmd == 1 && vs_estado == 1) vs_estado = 2;
+    else if (cmd == 2 && vs_estado == 6) vs_para_tudo();
+    for (int k = 0; k < 2; k++) { VS[k].modo = rd16(send + 0x1C + k * 2); VS[k].vol = rd16(send + 0x20 + k * 2); }
+    if (vs_log > 0 && (cmd || n)) { extern unsigned long g_vsync_count; LOG("[musica] v%lu comando %u, %u na fila, estado %d, modo %u/%u vol %X/%X\n", g_vsync_count, cmd, n, vs_estado, VS[0].modo, VS[1].modo, VS[0].vol, VS[1].vol); }
+}
+static void vs_resposta(uint32_t recv, uint32_t rsize)
+{
+    vs_inicia();
+    if (!vs_ligado || rsize < 0xA0) return;
+    wr32(recv + 0x68, (uint32_t)vs_nlivres);
+    for (int i = 0; i < 4; i++) wr32(recv + 0x6C + i * 4, i < vs_nlivres ? vs_livres[i] : 0);
+    vs_nlivres = 0;
+    wr32(recv + 0x7C, (uint32_t)vs_estado); wr32(recv + 0x80, vs_taxa); wr32(recv + 0x84, vs_pitch);
+    wr32(recv + 0x88, vs_int_spu); wr32(recv + 0x8C, vs_int_trans);
+    for (int k = 0; k < 2; k++)
+    {
+        wr16(recv + 0x90 + k * 8, VS[k].tocando); wr16(recv + 0x92 + k * 8, (uint16_t)VS[k].fn);
+        wr32(recv + 0x94 + k * 8, (uint32_t)VS[k].resta);
+    }
+}
+static void vs_bloco(VsCanal* c, int i)
+{   // um bloco ADPCM de 16 bytes do meio-buffer (os marcadores de loop do bloco são do SPU2: ignorados)
+    static const int f0[5] = { 0, 60, 115, 98, 122 }, f1[5] = { 0, 0, -52, -55, -60 };
+    uint8_t z[16] = { 0 };
+    const uint8_t* b = c->seg[i] ? g_iop_ram + (c->seg[i] & 0x1FFFF0) : z;
+    int shift = b[0] & 15, filtro = (b[0] >> 4) & 7;
+    if (shift > 12) shift = 9;
+    if (filtro > 4) filtro = 4;
+    for (int j = 0; j < 28; j++)
+    {
+        int nib = (b[2 + j / 2] >> ((j & 1) * 4)) & 15;
+        int32_t s = (int16_t)(nib << 12) >> shift;
+        s += (c->s1[i] * f0[filtro] + c->s2[i] * f1[filtro] + 32) / 64;
+        if (s > 32767) s = 32767; if (s < -32768) s = -32768;
+        c->s2[i] = c->s1[i]; c->s1[i] = s; c->amo[i][j] = (int16_t)s;
+    }
+    if (c->seg[i]) c->seg[i] += 16;
+}
+static void vs_mix(int32_t* lr, int frames)
+{
+    if (vs_ligado <= 0) return;
+    if (vs_estado == 2)
+    {   // começo: os dois meios-buffers de cada canal, a taxa dos pedaços (VagStreamAnalizeData) e as vozes ligadas
+        for (int k = 0; k < 2; k++) { VsCanal* c = &VS[k]; c->pos = 28; c->cont = 0; memset(c->h, 0, sizeof c->h); c->s1[0] = c->s1[1] = c->s2[0] = c->s2[1] = 0; vs_proximo(c, 0x400); }
+        vs_taxa = 32000;
+        for (int k = 0; k < 2; k++) if (VS[k].buf) { const uint32_t t = vs_r32(VS[k].buf + 0x110); if (t && t < vs_taxa) vs_taxa = t; }
+        vs_pitch = (uint32_t)(((uint64_t)vs_taxa << 12) / 48000);
+        vs_estado = 6;
+        if (vs_log > 0) LOG("[musica] tocando: %u Hz (afinação %X)\n", vs_taxa, vs_pitch);
+    }
+    if (vs_estado != 6) return;
+    static FILE* wav; static int wav_ini;
+    if (!wav_ini) { wav_ini = 1; const char* w = getenv("RDA_MUSICA_WAV"); if (w) wav = fopen(w, "wb"); }   // só a música, PCM cru 48 kHz estéreo
+    int32_t* base = lr; int32_t tmp[2 * 800]; if (wav && frames <= 800) { memset(tmp, 0, sizeof(int32_t) * 2 * frames); lr = tmp; }
+    for (int k = 0; k < 2; k++)
+    {
+        VsCanal* c = &VS[k];
+        const float al = c->vol * 2.f / 32768.f * (c->ambiente ? sp_vol_efe : sp_vol_mus), ar = al;   // (registrador fixo: valor << 1, como alvo_vol)
+        for (int f = 0; f < frames; f++)
+        {
+            c->gl += (al - c->gl) * 0.002f; c->gr += (ar - c->gr) * 0.002f;
+            const float t = (c->cont & 0xFFF) * (1.f / 4096);
+            const float sl = cubica(c->h[0], t), sr = cubica(c->h[1], t);
+            lr[f * 2] += (int32_t)(sl * c->gl); lr[f * 2 + 1] += (int32_t)(sr * c->gr);
+            if (vs_log > 0) { int m = (int)(sl * c->gl), m2 = (int)(sr * c->gr); m = m < 0 ? -m : m; m2 = m2 < 0 ? -m2 : m2; if (m2 > m) m = m2; if (m > vs_pico[k]) vs_pico[k] = m; }
+            c->cont += vs_pitch;
+            while (c->cont >= 0x1000)
+            {
+                c->cont -= 0x1000;
+                if (c->pos >= 28)
+                {
+                    if (c->seg_resta <= 0) { vs_proximo(c, 0x200); vs_int_spu++; vs_int_trans++; }
+                    vs_bloco(c, 0); vs_bloco(c, 1); c->seg_resta -= 16; c->pos = 0;
+                }
+                for (int i = 0; i < 2; i++) { c->h[i][0] = c->h[i][1]; c->h[i][1] = c->h[i][2]; c->h[i][2] = c->h[i][3]; c->h[i][3] = c->amo[i][c->pos]; }
+                c->pos++;
+            }
+        }
+    }
+    if (lr != base)
+    {
+        int16_t o[2 * 800];
+        for (int i = 0; i < frames * 2; i++) { base[i] += lr[i]; o[i] = (int16_t)(lr[i] > 32767 ? 32767 : lr[i] < -32768 ? -32768 : lr[i]); }
+        fwrite(o, 4, (size_t)frames, wav);
+    }
+}
+
 void spu_mix(int32_t* lr, int frames)
 {
+    vs_mix(lr, frames);   // a música (stream VAG), antes das vozes
+    // as vozes (efeitos, vozes, sons do lugar) vão para um buffer à parte e entram com o volume de efeitos;
+    // RDA_VOL_GRUPOS_ANTIGO=1: direto, como antes (o volume de efeitos não vale)
+    static int antigo = -1; if (antigo < 0) antigo = getenv("RDA_VOL_GRUPOS_ANTIGO") != NULL;
+    int32_t tmp[2 * 800]; int32_t* const saida = lr;
+    const int separado = !antigo && frames <= 800 && (sp_vol_efe != 1.f || sp_efe_atual != 1.f);
+    if (separado) { memset(tmp, 0, sizeof(int32_t) * 2 * frames); lr = tmp; }
     for (int c = 0; c < 2; c++)
         for (int k = 0; k < 24; k++)
         {
@@ -328,5 +528,12 @@ void spu_mix(int32_t* lr, int frames)
                 lr[i * 2] += (int32_t)ol; lr[i * 2 + 1] += (int32_t)or_;
                 if (!v->ativo && v->cl == 0 && v->cr == 0) break;
             }
+        }
+    if (separado)
+        for (int i = 0; i < frames; i++)
+        {   // ~10 ms até o volume novo: sem estalo ao arrastar o controle
+            sp_efe_atual += (sp_vol_efe - sp_efe_atual) * 0.002f;
+            if (sp_efe_atual > sp_vol_efe - 0.0005f && sp_efe_atual < sp_vol_efe + 0.0005f) sp_efe_atual = sp_vol_efe;
+            saida[i * 2] += (int32_t)(tmp[i * 2] * sp_efe_atual); saida[i * 2 + 1] += (int32_t)(tmp[i * 2 + 1] * sp_efe_atual);
         }
 }

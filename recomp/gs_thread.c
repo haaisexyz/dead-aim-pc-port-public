@@ -164,7 +164,7 @@ static void* gs_main(void* p)
     {
         Ring* r = &R_GS;
         uint64_t h = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
-        if (r->tail == h) { gsgl_interp_tick(); wait_r(r); continue; }
+        if (r->tail == h) { gsgl_interp_tick(); { extern long long g_gs_ocioso; LARGE_INTEGER a, b; QueryPerformanceCounter(&a); wait_r(r); QueryPerformanceCounter(&b); g_gs_ocioso += b.QuadPart - a.QuadPart; } continue; }   // idle time: RDA_GPU_QUADROS
         if (!(++ntique & 15)) gsgl_interp_tick();   // quadros intermediários também com a fila cheia
         uint64_t t_ini = __builtin_ia32_rdtsc();
         Hdr hd; uint8_t t16[16]; ring_pull(r, t16, r->tail, 16); memcpy(&hd, t16, sizeof hd);

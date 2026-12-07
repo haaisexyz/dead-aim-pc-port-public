@@ -46,6 +46,12 @@ extern unsigned long g_vsync_count;
 static void shoulder_expire_laser(unsigned long now);
 static void shoulder_strafe_step(uint32_t player, uint32_t step);
 static int shoulder_strafe_dir, shoulder_walk_dir;
+// Left stick in the shoulder camera (2026-12-06): direction relative to the camera, like WASD, and the tilt
+// (0..1, after the XInput dead zone) scales the speed. m = 0: no stick this frame. RDA_STICK_TANQUE=1: the old
+// tank control (the game reads the stick itself).
+static float shoulder_stick_x, shoulder_stick_z, shoulder_stick_m;
+static float stick_rdf(uint32_t a) { const uint32_t u = rd32(a); float f; memcpy(&f, &u, 4); return f; }
+float g_stick_sens = 1.0f; int g_stick_inv = 0, g_stick_camera = 1;   // right stick camera speed / invert, left stick mode (rda.ini)
 
 uint32_t mod_laser_point(void) { return __atomic_load_n(&g_laser_point, __ATOMIC_RELAXED); }
 
@@ -112,6 +118,7 @@ void mod_tick(void)
         extern volatile uint32_t g_host_pad; static uint32_t up;
         if (memcmp(u, v, sizeof v) || up != g_host_pad) { memcpy(u, v, sizeof v); up = g_host_pad; fprintf(stderr, "[cmd] pad %04X | %08X %08X %08X | %08X %08X %08X | %08X %08X\n", (unsigned)g_host_pad, v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]); }
     }
+    { extern void dev_vsync(void); dev_vsync(); }   // developer mode (dev.inc): state, flag changes, pause
     static int lg = -1; if (lg < 0) lg = getenv("RDA_SEM_MODLOG") ? 0 : 300;   // as primeiras mudanças vão para o log
     uint32_t j = g_jogador;
     unsigned long now = g_vsync_count;
@@ -202,7 +209,9 @@ static int recarga_possivel(void)
     const uint32_t inv = rd32(0x2DE16C), arma = rd32(0x2DE130 + 64);
     if (!g_cmd_ctx || !ok_end(inv + 100) || !ok_end(arma + 48)) return 0;
     if (guest_call(f_00238330, inv, 0xFFFFFFFFu) != 1) return 0;   // full, empty reserve, or no weapon
-    if ((rd32(arma + 8) & 0x100000) && guest_call(f_0022772C, 0x2D05D0, 0)) return 0;   // (the aim's own extra test)
+    // (The game's aim lets the assault rifle, weapon data + 8 bit 0x100000, reload only with an empty magazine:
+    // 0x228070 asks 0x22772C "rounds left?". The port's R reloads it like every other gun: 0x238134 tops the
+    // magazine up from the reserve whatever is left in it.)
     return 1;
 }
 // shoulder.inc: progress of the animation, 0..1, or -1 when none
@@ -271,6 +280,7 @@ void mod_antes_comandos(uint32_t jogador)
     extern unsigned long g_vsync_count;
     shoulder_strafe_dir = 0;
     shoulder_walk_dir = 0;
+    shoulder_stick_m = 0;
     if (ok_end(jogador)) g_jogador = jogador;
     if (!ok_end(g_jogador)) return;
     {   // test (RDA_INV_DUMP=<vsync>): the inventory block and the weapon data, once
@@ -304,6 +314,7 @@ void mod_antes_comandos(uint32_t jogador)
         }
         if (!controlavel) { giro_restaura(); g_recarga.ativa = g_recarga.pendente = 0; return; }
     }
+    { extern void dev_comandos(void); dev_comandos(); }   // developer mode: queued commands (safe moment)
     uint32_t modo = rd32(g_jogador + 5208);
     int mirando = modo == 1 || modo == 2;
     uint32_t seg = rd32(0x31C550), ap = rd32(0x31C554), seg0 = seg, ap0 = ap;
@@ -344,6 +355,25 @@ void mod_antes_comandos(uint32_t jogador)
         if (g_shoulder_aim && a == PC_RECARREGAR) continue;
         if (pressed) seg |= c;
         if (toq[a]) ap |= c;
+    }
+
+    if (g_shoulder_aim && g_stick_camera && !shoulder_walk_dir && !shoulder_strafe_dir)
+    {   // left stick, camera-relative (WASD wins when both are used)
+        static int tanque = -1; if (tanque < 0) tanque = getenv("RDA_STICK_TANQUE") != NULL;
+        extern volatile int g_host_lx, g_host_ly;
+        const float x = (g_host_lx - 128) / 127.0f, z = (128 - g_host_ly) / 127.0f, m = fminf(1.0f, hypotf(x, z));
+        if (!tanque && m > 0.08f)
+        {
+            shoulder_stick_x = x / m; shoulder_stick_z = z / m; shoulder_stick_m = m;
+            // 8 directions for the clip choice while aiming (22.5 degrees either side of each)
+            shoulder_walk_dir = shoulder_stick_z > 0.383f ? 1 : shoulder_stick_z < -0.383f ? -1 : 0;
+            shoulder_strafe_dir = shoulder_stick_x > 0.383f ? 1 : shoulder_stick_x < -0.383f ? -1 : 0;
+            // the game turned the stick into tank commands (turn / forward / back): ours instead
+            seg &= ~CMD_DIRECOES; ap &= ~CMD_DIRECOES;
+            { static int lg = -1; if (lg < 0) lg = getenv("RDA_STICK_LOG") != NULL;
+              if (lg && g_vsync_count % 10 == 0) fprintf(stderr, "[stick] v%lu x %.2f z %.2f m %.2f dir %d,%d modo %u pos %.2f %.2f\n", g_vsync_count, x, z, m,
+                  shoulder_strafe_dir, shoulder_walk_dir, rd32(g_jogador + 5208), stick_rdf(g_jogador + 80), stick_rdf(g_jogador + 88)); }
+        }
     }
 
     // Q: giro rápido de 180° andando. O Dead Aim não tem giro rápido próprio (a função ifBackwordTrigger do
@@ -542,7 +572,7 @@ static int g_move_speed = 100;
 int mod_move_speed(void) { return __atomic_load_n(&g_move_speed, __ATOMIC_RELAXED); }
 void mod_set_move_speed(int percent)
 {
-    if (percent < 100 || percent > 175 || percent % 25 != 0) return;
+    if (percent < 100 || percent > 300 || percent % 25 != 0) return;
     __atomic_store_n(&g_move_speed, percent, __ATOMIC_RELAXED);
 }
 
@@ -591,6 +621,7 @@ int mod_keep_ammo(Ctx* c)
 
 // ---- ganchos: funções do jogo que chamam o mod na entrada (g_cov = 2; ver EE_TRACE em ee.h) ----
 #include "shoulder.inc"
+#include "dev.inc"
 int g_port_hud;
 static uint64_t hud_word;
 static unsigned long hud_tick, hud_menu_tick;
@@ -831,10 +862,29 @@ volatile int g_carga_viu_lista;   // since the title entered Load Games (24): 0 
 volatile int g_carga_cursor, g_carga_prompt, g_carga_sim, g_carga_max, g_carga_slots;
 volatile unsigned long g_carga_v;
 volatile int g_carga_cmd;   // pointer -> list: (kind << 8) | entry (0..6 a slot, 0x10 | 1 YES, 0x10 | 0 NO)
+volatile int g_carga_modo = 0x10;   // the list's mode: 0x10 load (the title), 8 save (a save point in play)
+volatile unsigned long g_salvar_v;  // last VSync the save list (mode 8) ran, in any phase
 static void carga_gancho(Ctx* c)
 {
     const uint32_t o = c->r[4].uw, palavra = c->r[5].uw;
-    if (!ok_end(o) || !ok_end(o + 0x980) || rd32(o + 0x97C) != 0x10 || rd32(o + 0x95C) != 1 || (int)rd32(o + 0x964) >= 2) return;
+    if (!ok_end(o) || !ok_end(o + 0x980)) return;
+    {   // test (RDA_SALVAR_TESTE=1): the title's LOAD GAME list behaves as the save list (mode 8), to see the save screen
+        static int t = -1; if (t < 0) t = getenv("RDA_SALVAR_TESTE") != NULL;
+        if (t && rd32(o + 0x97C) == 0x10) wr32(o + 0x97C, 8);
+    }
+    const uint32_t modo = rd32(o + 0x97C);
+    if (modo == 8)
+    {   // saving (a save point in play): the same list, drawn by the port as SAVE GAME. Stamped in every phase, so the
+        // port's panel stays up while the card is checked and written (the game's own art never shows through).
+        if (g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) > 30) g_carga_viu_lista = 0;   // a new visit
+        __atomic_store_n(&g_salvar_v, g_vsync_count, __ATOMIC_RELEASE);
+        static int lg = -1; if (lg < 0) lg = getenv("RDA_SALVAR_LOG") != NULL;
+        if (lg && g_vsync_count % 20 == 0)
+            fprintf(stderr, "[salvar] v%lu lista %u fase %d cursor %d prompt %u sim %u\n", g_vsync_count, rd32(o + 0x95C),
+                    (int)rd32(o + 0x964), (int)rd32(o + 0x930), rd32(o + 0x944), rd32(o + 0x948));
+    }
+    g_carga_modo = (int)modo;
+    if ((modo != 0x10 && modo != 8) || rd32(o + 0x95C) != 1 || (int)rd32(o + 0x964) >= 2) return;
     const int cmd = __atomic_exchange_n(&g_carga_cmd, 0, __ATOMIC_ACQ_REL);
     const int prompt = rd32(o + 0x944) == 1, cur = (int)rd32(o + 0x930);
     if (cmd)
@@ -862,15 +912,18 @@ static void carga_gancho(Ctx* c)
     g_carga_viu_lista = rd32(o + 0x944) == 1 && rd32(o + 0x948) == 1 ? 2 : 1;   // 2: YES was up (the list ends by loading)
     __atomic_store_n(&g_carga_v, g_vsync_count, __ATOMIC_RELEASE);
 }
+static int salvar_ativo(void) { return g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) <= 4; }
 int carga_nativa(void)
 {
-    return g_titulo_estado == 24 && g_vsync_count - __atomic_load_n(&g_carga_v, __ATOMIC_ACQUIRE) <= 4 &&
-           g_vsync_count - __atomic_load_n(&g_titulo_v, __ATOMIC_ACQUIRE) <= 4;
+    if (g_vsync_count - __atomic_load_n(&g_carga_v, __ATOMIC_ACQUIRE) > 4) return 0;
+    if (salvar_ativo()) return 1;   // the save list, in play
+    return g_titulo_estado == 24 && g_vsync_count - __atomic_load_n(&g_titulo_v, __ATOMIC_ACQUIRE) <= 4;
 }
 // Load Games before its list is up (the memory card check) or after it went (loading the save, the fade out): the
 // game draws its own screen then, so the port keeps its panel up with a message (gs_gl.c, menu_imgui.cpp imgui_carga)
 int carga_ocupada(void)
 {
+    if (salvar_ativo()) return !carga_nativa();   // saving: checking the card, asking, writing
     return g_titulo_estado == 24 && g_vsync_count - __atomic_load_n(&g_titulo_v, __ATOMIC_ACQUIRE) <= 4 && !carga_nativa();
 }
 // the title fading out after a choice (23 to Load Games, 25 to OPTION, 27 to a new game): its menu text stays hidden
@@ -969,6 +1022,34 @@ static void opt_pergunta(Ctx* c, uint32_t o, uint32_t palavra)
     g_opt_tela = 6;
     __atomic_store_n(&g_opt_v, g_vsync_count, __ATOMIC_RELEASE);
 }
+// The port's own rows in the list, after MOVIE CAPTIONS: MASTER VOLUME, MUSIC, SOUND EFFECTS (ids OPT_VOL_ID + 0..2;
+// the same values as F1 -> Audio, win_main.c). The game does not know them: while one is chosen (s_opt_vol) the ring
+// stays on its entry and the port takes up / down / left / right / decide out of the command words and handles them;
+// down on MOVIE CAPTIONS and up on the entry after it step into the rows. RDA_OPT_VOL_ANTIGO=1: without them.
+int opt_vol_muda(int qual, int delta);   // win_main.c: 1 if the value changed
+static int s_opt_vol;
+static int opt_vol_ligado(void) { static int v = -1; if (v < 0) v = getenv("RDA_OPT_VOL_ANTIGO") == NULL; return v; }
+static void opt_vol_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uint32_t repete)
+{
+    if (!ok_end(palavra)) return;
+    int k9 = -1; for (int i = 0; i < n; i++) if ((int)rd32(anel + 4 * i) == 9) k9 = i;
+    if (k9 < 0) { s_opt_vol = 0; return; }
+    const int depois = (int)rd32(anel + 4 * ((k9 + 1) % n));
+    const uint32_t w = rd32(palavra), rw = ok_end(repete) ? rd32(repete) : 0, ev = w | rw;
+    const uint32_t CIMA = 1u << 16, BAIXO = 1u << 17, ESQ = 1u << 18, DIR = 1u << 19, DECIDE = 1u << 21;
+    uint32_t tira = 0;
+    if (s_opt_vol)
+    {
+        tira = CIMA | BAIXO | ESQ | DIR | DECIDE;
+        const int q = s_opt_vol - OPT_VOL_ID;
+        if (ev & CIMA) { if (q == 0) { s_opt_vol = 0; opt_gira(anel, n, 9); } else s_opt_vol--; titulo_som(c, f_0016FDA0); }
+        else if (ev & BAIXO) { if (q == 2) { s_opt_vol = 0; opt_gira(anel, n, depois); } else s_opt_vol++; titulo_som(c, f_0016FDA0); }
+        else if (ev & (ESQ | DIR)) { if (opt_vol_muda(q, ev & ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0); }
+    }
+    else if ((int)rd32(anel) == 9 && (ev & BAIXO)) { s_opt_vol = OPT_VOL_ID; tira = BAIXO; titulo_som(c, f_0016FDA0); }
+    else if ((int)rd32(anel) == depois && depois != 9 && (ev & CIMA)) { s_opt_vol = OPT_VOL_ID + 2; tira = CIMA; titulo_som(c, f_0016FDA0); }
+    if (tira) { wr32(palavra, w & ~tira); if (ok_end(repete)) wr32(repete, rw & ~tira); }
+}
 static void opt_gancho(Ctx* c)
 {
     const uint32_t o = c->r[4].uw, palavra = c->r[5].uw, anel = o + 0x7EC;
@@ -983,14 +1064,24 @@ static void opt_gancho(Ctx* c)
     opt_poda(anel);
     const int n = (int)rd32(anel + 0x48);
     if (n < 1 || n > 16) return;
+    const int vol = opt_vol_ligado() && n <= 13;
+    if (g_vsync_count - __atomic_load_n(&g_opt_v, __ATOMIC_ACQUIRE) > 4) s_opt_vol = 0;   // the list just opened
+    if (vol) opt_vol_teclas(c, anel, n, palavra, c->r[6].uw); else s_opt_vol = 0;
     const int cmd = __atomic_exchange_n(&g_opt_cmd, 0, __ATOMIC_ACQ_REL);
     if (cmd)
     {
         const int tipo = cmd >> 8, id = cmd & 0xFF, atual = (int)rd32(anel);
         if (tipo == TITULO_VOLTA) { if (ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 22); }
+        else if (vol && id >= OPT_VOL_ID && id < OPT_VOL_ID + 3)
+        {   // one of the port's rows: the pointer chose it or clicked its arrows
+            if (id != s_opt_vol && tipo == TITULO_SOBRE) titulo_som(c, f_0016FDA0);
+            s_opt_vol = id;
+            if ((tipo == OPT_ESQ || tipo == OPT_DIR) && opt_vol_muda(id - OPT_VOL_ID, tipo == OPT_ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0);
+        }
         else if (opt_gira(anel, n, id))
         {
-            if (tipo == TITULO_SOBRE && id != atual) titulo_som(c, f_0016FDA0);
+            if (tipo == TITULO_SOBRE && (id != atual || s_opt_vol)) titulo_som(c, f_0016FDA0);
+            s_opt_vol = 0;
             const int valor = id == 6 || id == 8 || id == 9;
             uint32_t bit = 0;
             if (tipo == TITULO_DECIDE) bit = valor ? 1u << 19 : 1u << 21;
@@ -1002,9 +1093,16 @@ static void opt_gancho(Ctx* c)
     {   // publish the list in screen order: the ring turned so the top entry comes first
         const int topo = (int)rd32(anel + 0x40); int k0 = 0;
         for (int i = 0; i < n; i++) if ((int)rd32(anel + 4 * i) == topo) { k0 = i; break; }
-        for (int i = 0; i < n; i++) g_opt_ids[i] = (int)rd32(anel + 4 * ((k0 + i) % n));
+        int ids[16], m = 0;
+        for (int i = 0; i < n; i++)
+        {
+            ids[m++] = (int)rd32(anel + 4 * ((k0 + i) % n));
+            if (vol && ids[m - 1] == 9) for (int q = 0; q < 3; q++) ids[m++] = OPT_VOL_ID + q;   // the port's rows
+        }
+        for (int i = 0; i < m; i++) g_opt_ids[i] = ids[i];
+        g_opt_n = m;
     }
-    g_opt_n = n; g_opt_atual = (int)rd32(anel); g_opt_tela = 0;
+    g_opt_atual = s_opt_vol ? s_opt_vol : (int)rd32(anel); g_opt_tela = 0;
     { static int lg = -1; if (lg < 0) lg = getenv("RDA_OPT_LOG") != NULL;
       if (lg && g_vsync_count % 30 == 0) { fprintf(stderr, "[opt] v%lu n %d atual %d ids", g_vsync_count, n, g_opt_atual); for (int i = 0; i < n; i++) fprintf(stderr, " %d", g_opt_ids[i]); fputc(10, stderr); } }
     g_opt_som = (int)rd32(0x2DDFA0); g_opt_vib = (int)rd32(0x2DDFB4); g_opt_leg = (int)rd32(0x2DDFB8);
@@ -1278,9 +1376,9 @@ int fv_nativo(void) { return g_vsync_count - __atomic_load_n(&g_fv_v, __ATOMIC_A
 int mv_visivel(void) { return mv_nativo() || (!fv_nativo() && !inv_nativo() && saindo_de(__atomic_load_n(&g_mv_v, __ATOMIC_ACQUIRE))); }
 int fv_visivel(void) { return fv_nativo() || (!mv_nativo() && !inv_nativo() && saindo_de(__atomic_load_n(&g_fv_v, __ATOMIC_ACQUIRE))); }
 
-static const uint32_t g_ganchos[] = { 0x001C25D8, 0x001A8584, 0x001A4350, 0x001CB058, 0x001B18B4, 0x001C0D10, 0x001BB650, 0x001A9CD0, 0x001B7588, 0x001D7904, 0x002277D4, 0x00243558, 0x002433E0, 0x002434B0, 0x002383C0 };
+static const uint32_t g_ganchos[] = { 0x001C25D8, 0x001A8584, 0x001A4350, 0x001CB058, 0x001B18B4, 0x001C0D10, 0x001BB650, 0x001A9CD0, 0x001B7588, 0x001D7904, 0x002277D4, 0x00243558, 0x002433E0, 0x002434B0, 0x002383C0, 0x00210008, 0x001DAA14 };
 static const uint32_t shoulder_hooks[] = { 0x001D6F30, 0x0022FCB4, 0x00187D90, 0x00185C38, 0x00179ECC,
-                                           0x00228184, 0x002283AC, 0x002285E0 };
+                                           0x00227614, 0x00228184, 0x002283AC, 0x002285E0 };
 void mods_inicia(void)
 {
     for (unsigned i = 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
@@ -1336,7 +1434,7 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x00179ECC: pose_finish(c); break;
     case 0x00228184: shoulder_primary_shot(c); break;
     case 0x002283AC: shoulder_extra_pellets(c); break;
-    case 0x002285E0: shoulder_note_shot(c); break;
+    case 0x00227614: case 0x002285E0: shoulder_note_shot(c); break;
     case 0x001D7904: g_cmd_ctx = c; mod_antes_comandos(c->r[4].uw); g_cmd_ctx = NULL; break;   // comandos do quadro -> jogador
     case 0x002277D4:
         if (g_shoulder_aim) {
@@ -1347,6 +1445,8 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
             mod_mira(c->r[4].uw);
         }
         break;
+    case 0x00210008: dev_inimigo_visto(c->r[4].uw); break;   // CActorEnemy::onMove (dev.inc)
+    case 0x001DAA14: dev_golpe_jogador(c->r[4].uw); if (ok_end(c->r[4].uw)) g_jogador = c->r[4].uw; break;   // CActorPlayer hit handling (dev.inc)
     case 0x002383C0:
         if ((mod_cheats() & CHEAT_HEALTH) && player_inventory(c->r[4].uw) && c->f[12] > 0.0f)
             c->f[12] = 0.0f;

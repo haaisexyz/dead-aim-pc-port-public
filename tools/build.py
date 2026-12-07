@@ -35,7 +35,7 @@ ELF = os.path.join(B, "SLUS_206.69")
 EXE = os.path.join(ROOT, "bin", "rda_jogo.exe")
 
 RUNTIME = ["ee_rt", "iop_hle", "ee_ops", "cdvd_hle", "dma", "gs", "gs_thread", "threads", "ipu", "vu", "vu_core0",
-           "vu_core1", "vu1_nat_rt", "audio", "spu", "mods", "mc_hle", "fsr_con", "win_main", "nativo"]
+           "vu_core1", "vu1_nat_rt", "audio", "spu", "mods", "mc_hle", "fsr_con", "win_main", "nativo", "guncon_usb"]
 NATIVO = os.path.join(ROOT, "src", "nativo")   # the game's code rewritten in readable C++ (phase 2)
 RENDERER = ["gs", "gs_mem", "gs_gl", "textures", "aa", "render/gl_loader", "gsgl_ponte", "hdpack", "sdl_compat"]
 IMGUI = ["imgui", "imgui_draw", "imgui_tables", "imgui_widgets", "imgui_impl_win32", "imgui_impl_opengl2"]
@@ -191,7 +191,7 @@ def main():
         src = os.path.join(RECOMP, "imgui", f + ".cpp"); obj = os.path.join(OBJ, "im_" + f + ".o")
         jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], []))
     src = os.path.join(RECOMP, "menu_imgui.cpp"); obj = os.path.join(OBJ, "menu_imgui.o")
-    jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], [os.path.join(RECOMP, "menu_cfg.h")]))
+    jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], [os.path.join(RECOMP, n) for n in ("menu_cfg.h", "menu_dev.inc", "dev_api.h", "port_hud.h")]))
     for backend in ("dx11_window", "dx12_window"):
         src = os.path.join(RECOMP, backend + ".cpp"); obj = os.path.join(OBJ, backend + ".o")
         headers = [backend + ".h", "dx_output.h"]

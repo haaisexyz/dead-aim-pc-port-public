@@ -799,6 +799,14 @@ static void pump_interrupts(void)
             g_host_pad = (b | (getenv("RDA_CLIQUE") ? g_teste_pad_extra : 0)) & 0xFFFF;
             g_host_ly = (b & 0x10000) ? 0 : (b & 0x20000) ? 255 : 128; g_host_lx = (b & 0x40000) ? 0 : (b & 0x80000) ? 255 : 128;
             g_host_ry = (b & 0x100000) ? 0 : (b & 0x200000) ? 255 : 128; g_host_rx = (b & 0x400000) ? 0 : (b & 0x800000) ? 255 : 128;
+            {   // RDA_STICK="v1:v2:lx:ly[:rx:ry];..." holds the analog sticks at those values (0..255, 128 = centre) between VSyncs v1 and v2
+                static const char* st = (const char*)1; if (st == (const char*)1) st = getenv("RDA_STICK");
+                for (const char* q = st; q && *q; ) { unsigned long a = strtoul(q, (char**)&q, 10), z = 0; long x = 128, y = 128, rx = 128, ry = 128;
+                    if (*q == ':') z = strtoul(q + 1, (char**)&q, 10); if (*q == ':') x = strtol(q + 1, (char**)&q, 10); if (*q == ':') y = strtol(q + 1, (char**)&q, 10);
+                    if (*q == ':') rx = strtol(q + 1, (char**)&q, 10); if (*q == ':') ry = strtol(q + 1, (char**)&q, 10);   // optional right stick
+                    if (g_vsync_count >= a && g_vsync_count < z) { g_host_lx = (int)x; g_host_ly = (int)y; g_host_rx = (int)rx; g_host_ry = (int)ry; }
+                    if (*q == ';') q++; else break; }
+            }
             g_test_pc_actions = ((b >> 26) & 3u) << PC_FRENTE |
                                 ((b >> 24) & 3u) << PC_ESQ |
                                 ((b >> 28) & 7u) << PC_MIRAR;

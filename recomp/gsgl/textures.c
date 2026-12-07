@@ -455,13 +455,13 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
         o->used = 0;
         if (!e) e = o;
     }
-    e->tex = decode(d, tex0, texa, &e->w, &e->h);
+    { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); e->tex = decode(d, tex0, texa, &e->w, &e->h); gq_acc(2, tq); }
     if (!e->tex) return 0;
     if (hdpack_active()) {   /* the PCSX2 key hashes GS memory as the GS would sample it */
         uint32_t tw = (tex0 >> 26) & 0xF, th = (tex0 >> 30) & 0xF;
         uint32_t p1 = gs_pixel_addr((int)psm, tbp, (tex0 >> 14) & 0x3F, (1u << (tw > 10 ? 10 : tw)) - 1, (1u << (th > 10 ? 10 : th)) - 1) / (psm == PSMT4 ? 2 : 1) / 8192 + 1;
         ntex_before_access(tbp / 32, p1 > 511 ? 511 : p1);
-        hdpack_note(e->tex, tex0, texa, d->flags);
+        { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); hdpack_note(e->tex, tex0, texa, d->flags); gq_acc(3, tq); }
     }
     e->used = 1; e->id = a->id; e->key = key; e->texa = texa; e->pal = pal; e->last = use_clock;
     ntex_bytes += (uint64_t)e->w * e->h * 4;

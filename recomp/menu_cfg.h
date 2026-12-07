@@ -19,7 +19,9 @@ typedef struct
     int ombro_ativo;                 // câmera de ombro em uso agora
     int *cam_fov, *cam_moveis; float (*cam_fov_base)(void);   // câmera de ombro: FOV vertical (0 = do jogo), recuo em móveis
     int *ui_sons;                    // sons da interface
+    int *vol_musica, *vol_efeitos;   // volume da música e dos efeitos/ambiente (0..100), sob o geral
     int *mouse_separado, *mira_moderna, *mouse_girar; float* mira_sens;   // mira pelo mouse (mods.c)
+    float* stick_sens; int *stick_inv, *stick_camera;   // controle: câmera do analógico direito, analógico esquerdo relativo à câmera
     const char* const* bot_nomes; int n_bot;
     // estado (só leitura)
     int aa_ok, W, H, fw, fh, n_trab; float fps; const char* gpu; const char* output;
@@ -71,6 +73,7 @@ int mv_visivel(void);                             // the detailed map / the read
 int fv_visivel(void);                            // the port's inventory on screen (updating, or fading out)
 int ui_transicao(void);                           // between two port screens: the pointer stays, clicks do nothing
 extern volatile int g_carga_viu_lista;
+extern volatile int g_carga_modo;   // 0x10 LOAD GAME (title), 8 SAVE GAME (a save point in play)
 extern volatile float g_gs_escuro;                // the game's own fade to black this frame (0..1, gs_gl.c)
 void imgui_carga(int W, int H, float ix, float iy, float iw, float ih);
 // layout (game-screen coordinates): slot i is the row y CARGA_Y0 + i * CARGA_DY .. + CARGA_DY over x CARGA_X0..CARGA_X1
@@ -240,13 +243,17 @@ static inline int opt_sub_em(float gx, float gy)
 }
 int opt_nativa(void);
 void imgui_opt(int W, int H, float ix, float iy, float iw, float ih);
-#define OPT_Y0 96.0f                              // entry i of the list: centre y OPT_Y0 + i * OPT_DY (EXIT: OPT_SAIR_Y)
-#define OPT_DY 30.0f
+#define OPT_Y0 92.0f                              // entry i of the list: centre y OPT_Y0 + i * OPT_DY (EXIT: OPT_SAIR_Y)
+#define OPT_DY 27.0f
 #define OPT_SAIR_Y 384.0f
 #define OPT_X0 150.0f                             // the rows span x OPT_X0..OPT_X1; the value arrows sit at their right end
 #define OPT_X1 490.0f
 #define OPT_SETA_W 34.0f
 // (EXIT at the bottom; RESTART, in play only, just above it: the two that leave the screen sit apart from the settings)
+// The port's rows after MOVIE CAPTIONS: MASTER VOLUME, MUSIC, SOUND EFFECTS (mods.c opt_vol_teclas; values 0..100)
+#define OPT_VOL_ID 20
+int opt_vol_le(int qual);   // win_main.c: 0 master, 1 music, 2 sound effects
+static inline int opt_tem_valor(int id) { return id == 6 || id == 8 || id == 9 || (id >= OPT_VOL_ID && id < OPT_VOL_ID + 3); }
 static inline float opt_linha_y(int i, int id) { return id == 13 ? OPT_SAIR_Y : id == 12 ? OPT_SAIR_Y - OPT_DY : OPT_Y0 + i * OPT_DY; }
 // RESTART's question (OPTION screen 6, in play): a box over the list, YES / NO side by side
 extern volatile int g_opt_perg;                   // 0 YES / 1 NO chosen
@@ -269,7 +276,7 @@ static inline int opt_item_em(float gx, float gy, int* parte)
     for (int i = 0; i < g_opt_n && i < 16; i++) {
         const int id = g_opt_ids[i]; const float y = opt_linha_y(i, id);
         if (gy >= y - OPT_DY * 0.5f && gy < y + OPT_DY * 0.5f) {
-            if (parte && (id == 6 || id == 8 || id == 9)) {
+            if (parte && opt_tem_valor(id)) {
                 if (gx >= OPT_X1 - OPT_SETA_W) *parte = 1;
                 else if (gx >= OPT_X1 - 150.0f && gx < OPT_X1 - 150.0f + OPT_SETA_W) *parte = -1;
             }

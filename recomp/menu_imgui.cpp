@@ -17,6 +17,7 @@
 #include "imgui/imgui_impl_opengl2.h"
 #include "menu_cfg.h"
 #include "port_hud.h"
+#include "dev_api.h"
 #ifndef MENU_TESTE
 #include <windows.h>
 #include <GL/gl.h>
@@ -44,9 +45,10 @@ static ImFont* g_hud_bold;    // Segoe UI Bold for the large ammunition count
 
 // ECG trace, phase 0..1: P wave, QRS complex and T wave.
 // weapon slot -> name (slot order from the game's ammo table at 0x2DDFC0: 0xA0 handgun rounds for slots
-// 0, 2, 3; 0xA1 shotgun 1; 0xA3 grenades 4; 0xA2 magnum 5; 0xA4 assault rifle 6; 0xA5 particle rifle 7)
+// 0, 2, 3; 0xA1 shotgun 1; 0xA3 magnum 4; 0xA2 grenades 5; 0xA4 assault rifle 6; 0xA5 particle rifle 7;
+// slots 4 and 5 checked in dev-mode captures 2026-12-06: slot 4 is the silver Magnum)
 static const char* const k_weapon_names[8] = { "HANDGUN", "SHOTGUN", "SEMI-AUTO HANDGUN", "SILENCER HANDGUN",
-                                               "GRENADE LAUNCHER", "MAGNUM", "ASSAULT RIFLE", "PARTICLE RIFLE" };
+                                               "MAGNUM", "GRENADE LAUNCHER", "ASSAULT RIFLE", "PARTICLE RIFLE" };
 static float hud_ecg(float t)
 {
     auto bump = [](float x, float c, float w) { const float d = (x-c)/w; return expf(-d*d); };
@@ -738,9 +740,11 @@ static void l_teclas(const char* acao, const char* k1, const char* k2 = NULL, co
 
 // ---- categories ----
 static const char* const g_autor_port = "haaisexyz";
-enum { CAT_GAMEPLAY, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_CREDITS, CAT_N };
-static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Graphics", "Display", "Audio", "Controls", "Credits" };
-static const char* const g_cat_maius[CAT_N] = { "GAMEPLAY", "GRAPHICS", "DISPLAY", "AUDIO", "CONTROLS", "CREDITS" };
+enum { CAT_GAMEPLAY, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_CREDITS, CAT_DEV, CAT_N };
+static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Graphics", "Display", "Audio", "Controls", "Credits", "Dev" };
+static const char* const g_cat_maius[CAT_N] = { "GAMEPLAY", "GRAPHICS", "DISPLAY", "AUDIO", "CONTROLS", "CREDITS", "DEV" };
+// the Dev tab exists only with dev_cheats=1 in rda.ini (dev_api.h); the other tabs keep their numbers
+static int cat_n(void) { return dev_ativo() ? CAT_N : CAT_N - 1; }
 static const char* const g_cat_desc[CAT_N] = {
     "Camera, aiming, crosshair and optional assists.",
     "Rendering resolution, anti-aliasing, image scaling, color and performance.",
@@ -748,8 +752,10 @@ static const char* const g_cat_desc[CAT_N] = {
     "Sound levels and interface sounds.",
     "Mouse and keyboard. Key bindings are changed in the launcher.",
     "Credits for the native PC port and the original game.",
+    "Developer tools: weapons, items, player, rooms, story flags and debug views. Only with dev_cheats=1.",
 };
 
+#include "menu_dev.inc"
 static void categoria(MenuCfg* c, int cat)
 {
     char buf[96];
@@ -819,7 +825,8 @@ static void categoria(MenuCfg* c, int cat)
             if (m1 || m2) c->set_cheats((health ? CHEAT_HEALTH : 0u) | (ammo ? CHEAT_AMMO : 0u));
             int speed = (c->move_speed() - 100) / 25;
             static const char* const speeds[] = { "Normal", "125%", "150%", "175%" };
-            if (l_escolha("Movement speed", "Walking and running speed. Above Normal the feet slide: the animations were made for the original speed.", &speed, speeds, 4)) c->set_move_speed(100 + 25 * speed);
+            if (speed > 3) l_info("Movement speed", "%d%% (Dev tab)", c->move_speed());
+            else if (l_escolha("Movement speed", "Walking and running speed. Above Normal the feet slide: the animations were made for the original speed.", &speed, speeds, 4)) c->set_move_speed(100 + 25 * speed);
             ImGui::EndTable();
         }
         nota("Assists are not saved and reset when you close the game.");
@@ -831,11 +838,11 @@ static void categoria(MenuCfg* c, int cat)
         if (tabela("##ren"))
         {
             static const char* const r[] = { "Automatic", "1x  480p", "2x  960p", "3x  1440p", "4x  1920p" };
-            if (l_escolha("Internal resolution", "Renders the 3D scene at a multiple of the PS2 resolution. Automatic follows the window size.", c->res_int, r, 5)) c->aplicou(MENU_RENDER);
+            if (l_escolha("Internal resolution", "Renders the 3D scene at a multiple of the original resolution. Automatic follows the window size.", c->res_int, r, 5)) c->aplicou(MENU_RENDER);
             static const char* const a[] = { "Off", "FXAA", "SMAA" };
             if (l_escolha("Anti-aliasing", "Smooths jagged edges in the 3D scene. SMAA keeps more detail than FXAA.", c->aa_r, a, 3)) c->aplicou(MENU_RENDER);
             static const char* const d[] = { "Off", "Original", "Deband" };
-            if (l_escolha("Dithering", "The PS2 dithered colors to hide banding. Deband smooths gradients without the pattern.", c->dith, d, 3)) c->aplicou(MENU_RENDER);
+            if (l_escolha("Dithering", "The original game dithered colors to hide banding. Deband smooths gradients without the pattern.", c->dith, d, 3)) c->aplicou(MENU_RENDER);
             ImGui::EndTable();
         }
         ImGui::EndDisabled();
@@ -877,7 +884,7 @@ static void categoria(MenuCfg* c, int cat)
             { *c->threads = i == 0 ? 0 : i + 1; c->aplicou(MENU_THREADS); }
             static const char* const v[] = { "Automatic", "On", "Off" };
             int k = *c->vu1par < 0 ? 0 : *c->vu1par ? 1 : 2;
-            if (l_escolha("Parallel VU1", "Runs the PS2 geometry unit on its own thread. Turn it off only to troubleshoot. Applies after a restart.", &k, v, 3))
+            if (l_escolha("Parallel geometry", "Runs the geometry processing on its own thread. Turn it off only to troubleshoot. Applies after a restart.", &k, v, 3))
             { *c->vu1par = k == 0 ? -1 : k == 1 ? 1 : 0; c->aplicou(MENU_VU1); }
             l_info("Active render threads", "%d", c->n_trab);
             ImGui::EndTable();
@@ -915,7 +922,9 @@ static void categoria(MenuCfg* c, int cat)
         grupo("VOLUME");
         if (tabela("##aud"))
         {
-            if (l_int("Master volume", "Volume of music, effects and voices.", c->volume, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
+            if (l_int("Master volume", "Volume of everything: music, sound effects, voices and movies.", c->volume, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
+            if (c->vol_musica && l_int("Music", "Volume of the background music only.", c->vol_musica, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
+            if (c->vol_efeitos && l_int("Sound effects", "Volume of the game's sounds: shots, enemies, voices, footsteps and the ambience of each place. Movies follow the master volume.", c->vol_efeitos, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
             if (c->ui_sons && l_chave("Interface sounds", "Short, quiet clicks when you move through and change options in the port's menus.", c->ui_sons)) c->aplicou(MENU_SONS);
             ImGui::EndTable();
         }
@@ -930,6 +939,14 @@ static void categoria(MenuCfg* c, int cat)
             if (l_chave("Invert vertical axis", "Moving the mouse up aims down.", c->mouse_inv)) c->aplicou(MENU_INV);
             if (c->mouse_girar && l_chave("Turn while walking", "The mouse also turns Bruce while he walks or runs.", c->mouse_girar)) c->aplicou(MENU_MIRA);
             ImGui::EndDisabled();
+            ImGui::EndTable();
+        }
+        grupo("CONTROLLER");
+        if (tabela("##pad"))
+        {
+            if (c->stick_camera && l_chave("Left stick follows the camera", "Shoulder camera: the left stick moves Bruce toward where you push it, relative to the camera, like W A S D; a light push walks slowly. Off: the original tank controls.", c->stick_camera)) c->aplicou(MENU_MIRA);
+            if (c->stick_sens && l_float("Camera speed (right stick)", "How fast the right stick turns the shoulder camera. Separate from the mouse.", c->stick_sens, 0.25f, 3.0f, "%.2f")) c->aplicou(MENU_MIRA);
+            if (c->stick_inv && l_chave("Invert right stick vertical", "Pushing the right stick up looks down.", c->stick_inv)) c->aplicou(MENU_MIRA);
             ImGui::EndTable();
         }
         grupo("KEYBOARD");
@@ -958,6 +975,9 @@ static void categoria(MenuCfg* c, int cat)
             l_info("Original game", "Capcom");
             ImGui::EndTable();
         }
+        break;
+    case CAT_DEV:
+        if (dev_ativo()) categoria_dev(c);
         break;
     }
 }
@@ -1225,11 +1245,13 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
     const float a = vis * (1.0f - g_gs_escuro);   // (and with the game's fade to black)
     const bool ocupada = !carga_nativa();          // checking the card before the list, loading the save after it
     const bool prompt = !ocupada && g_carga_prompt != 0;
-    {   // heading: a red tick, LOAD GAME, and how many slots hold a save
+    const bool salvar = g_carga_modo == 8;          // the same list at a save point: SAVE GAME
+    const bool cheio = ((g_carga_slots >> g_carga_cursor) & 1) != 0;
+    {   // heading: a red tick, LOAD GAME / SAVE GAME, and how many slots hold a save
         const float fs = 15.0f * s, esp = 4.0f * s;
         const ImVec2 p = P(CARGA_X0, 44);
         d->AddRectFilled(ImVec2(p.x, p.y - fs * 0.45f), ImVec2(p.x + 3 * s, p.y + fs * 0.45f), cor(ACENTO_VIVO, a));
-        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "LOAD GAME", esp, 0.5f * a);
+        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), salvar ? "SAVE GAME" : "LOAD GAME", esp, 0.5f * a);
         int n = 0; for (int i = 0; i < 7; i++) n += (g_carga_slots >> i) & 1;
         char t[48]; snprintf(t, sizeof t, "%d / 7 SAVED", n);
         const float hs = 9.0f * s, he = 2.6f * s, w = largura_espacado(f, hs, t, he);
@@ -1238,8 +1260,11 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
     }
     {   // the message, and YES / NO while the game asks
         const float fs = 12.5f * s, esp = 3.2f * s;
-        const char* m = ocupada ? (g_carga_viu_lista == 2 ? "LOADING..." : g_carga_viu_lista ? "" : "CHECKING MEMORY CARD...")
-                       : prompt ? "LOAD THIS SAVE?" : ((g_carga_slots >> g_carga_cursor) & 1 ? "SELECT A SAVE TO LOAD" : "THIS SLOT IS EMPTY");
+        const char* m = salvar
+            ? (ocupada ? (g_carga_viu_lista == 2 ? "SAVING..." : g_carga_viu_lista ? "" : "CHECKING SAVE DATA...")
+                       : prompt ? (cheio ? "OVERWRITE THIS SAVE?" : "SAVE IN THIS SLOT?") : (cheio ? "SELECT A SLOT TO SAVE (OVERWRITES)" : "SELECT A SLOT TO SAVE"))
+            : (ocupada ? (g_carga_viu_lista == 2 ? "LOADING..." : g_carga_viu_lista ? "" : "CHECKING SAVE DATA...")
+                       : prompt ? "LOAD THIS SAVE?" : (cheio ? "SELECT A SAVE TO LOAD" : "THIS SLOT IS EMPTY"));
         const float w = largura_espacado(f, fs, m, esp);
         const ImVec2 c = P(320, 360);
         titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(prompt || ocupada ? TEXTO : TITULO_APAGADO, a), m, esp, 0);
@@ -1291,12 +1316,12 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
     const int fase = g_cartao_fase;
     // (4: answered; after YES the game runs one last check while it fades out: the question stays)
     const bool pergunta = fase == 3 || fase == 4 || (g_cartao_modo == 1 && g_cartao_sim == 1);
-    {   // heading: a red tick, MEMORY CARD, and the slot
+    {   // heading: a red tick and SAVE
         const float fs = 15.0f * s, esp = 4.0f * s;
         const ImVec2 p = P(CARGA_X0, 44);
         d->AddRectFilled(ImVec2(p.x, p.y - fs * 0.45f), ImVec2(p.x + 3 * s, p.y + fs * 0.45f), cor(ACENTO_VIVO, a));
-        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "MEMORY CARD", esp, 0.5f * a);
-        const char* t = "SLOT 1"; const float hs = 9.0f * s, he = 2.6f * s, w = largura_espacado(f, hs, t, he);
+        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "SAVE", esp, 0.5f * a);
+        const char* t = ""; const float hs = 9.0f * s, he = 2.6f * s, w = largura_espacado(f, hs, t, he);
         const ImVec2 q = P(CARGA_X1, 44);
         titulo_texto(d, f, hs, ImVec2(q.x - w, q.y - hs * 0.5f), cor(APAGADO, a), t, he, 0);
         d->AddRectFilled(P(CARGA_X0, 64), P(CARGA_X1, 64.0f + fmaxf(1.0f, 1.0f / s)), cor(ImVec4(1, 1, 1, 0.12f), a));
@@ -1311,7 +1336,7 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
                      pergunta ? "NO SAVE DATA" : "PLEASE WAIT", he, 0);
         if (pergunta)
         {
-            static const char* linhas[3] = { "NO SAVE DATA FOR THIS GAME WAS", "FOUND ON THE MEMORY CARD.", "START ANYWAY?" };
+            static const char* linhas[3] = { "NO SAVE DATA FOR THIS GAME", "WAS FOUND ON THIS PC.", "START ANYWAY?" };
             for (int k = 0; k < 3; k++)
             {
                 const float fs = 12.5f * s, esp = 3.0f * s, w = largura_espacado(f, fs, linhas[k], esp);
@@ -1332,7 +1357,7 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
         }
         else
         {   // checking: the message and a thin bar that runs along the box
-            const char* m = "CHECKING MEMORY CARD...";
+            const char* m = "CHECKING SAVE DATA...";
             const float fs = 12.5f * s, esp = 3.2f * s, w = largura_espacado(f, fs, m, esp);
             const ImVec2 c = P(320, CARTAO_Y0 + 56);
             titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(TEXTO, a), m, esp, 0);
@@ -1359,7 +1384,8 @@ static const char* opt_nome(int id)
     switch (id) {
     case 0: return "AIM ADJUSTMENT"; case 1: return "GUNCON 2 BUTTONS"; case 2: return "CONTROLLER SETTINGS";
     case 4: return "MONITOR TUNING"; case 5: return "SCREEN ADJUSTMENT"; case 8: return "SOUND"; case 6: return "VIBRATION";
-    case 9: return "MOVIE CAPTIONS"; case 12: return "RESTART"; case 13: return "EXIT"; default: return "OPTION";
+    case 9: return "MOVIE CAPTIONS"; case OPT_VOL_ID: return "MASTER VOLUME"; case OPT_VOL_ID + 1: return "MUSIC";
+    case OPT_VOL_ID + 2: return "SOUND EFFECTS"; case 12: return "RESTART"; case 13: return "EXIT"; default: return "OPTION";
     }
 }
 static void opt_seta(ImDrawList* d, ImVec2 c, float r, int dir, ImU32 col)
@@ -1473,9 +1499,10 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         const ImVec4 tc = mistura(TITULO_APAGADO, TEXTO, sel);
         const ImVec2 c = P(OPT_X0 + 16, y);
         titulo_texto(d, f, fs, ImVec2(c.x, c.y - fs * 0.56f), cor(tc, a), opt_nome(id), esp, 0);
-        if (id == 6 || id == 8 || id == 9)
+        if (opt_tem_valor(id))
         {   // the value between two arrows
-            const char* v = id == 8 ? (g_opt_som ? "MONO" : "STEREO") : id == 6 ? (g_opt_vib ? "ON" : "OFF") : (g_opt_leg ? "ON" : "OFF");
+            char pct[16]; if (id >= OPT_VOL_ID) snprintf(pct, sizeof pct, "%d%%", opt_vol_le(id - OPT_VOL_ID));
+            const char* v = id >= OPT_VOL_ID ? pct : id == 8 ? (g_opt_som ? "MONO" : "STEREO") : id == 6 ? (g_opt_vib ? "ON" : "OFF") : (g_opt_leg ? "ON" : "OFF");
             const float xa = OPT_X1 - 150 + OPT_SETA_W * 0.5f, xb = OPT_X1 - OPT_SETA_W * 0.5f;
             const ImU32 sc = cor(mistura(ImVec4(0.40f, 0.40f, 0.39f, 1), ACENTO_VIVO, sel), a);
             opt_seta(d, P(xa, y), 3.6f * s, -1, sc);
@@ -1844,7 +1871,7 @@ static void desenha_simples(MenuCfg* c)
         g_ajuda = NULL;
         ImGui::TextDisabled("Native PC port by %s", g_autor_port);
         ImGui::Spacing();
-        for (int i = 0; i < CAT_N; i++)
+        for (int i = 0; i < cat_n(); i++)
         {
             const ImGuiTreeNodeFlags f = (i == CAT_GAMEPLAY || i == CAT_DISPLAY) ? ImGuiTreeNodeFlags_DefaultOpen : 0;
             if (!ImGui::CollapsingHeader(g_cat_nome[i], f)) continue;
@@ -1894,11 +1921,11 @@ extern "C" void imgui_desenha(MenuCfg* c)
     SetCursor(NULL);   // the menu draws its own pointer
 #endif
     g_s = g_menu_scale;
-    if (g_secao < 0) { const char* e = getenv("RDA_MENU_SECAO"); g_secao = e ? atoi(e) % CAT_N : 0; }
-    { static int ciclo = -1; if (ciclo < 0) ciclo = getenv("RDA_MENU_CICLO") != NULL; if (ciclo) g_secao = (ImGui::GetFrameCount() / 40) % CAT_N; }   // test: every category in turn
+    if (g_secao < 0) { const char* e = getenv("RDA_MENU_SECAO"); g_secao = e ? atoi(e) % cat_n() : 0; }
+    { static int ciclo = -1; if (ciclo < 0) ciclo = getenv("RDA_MENU_CICLO") != NULL; if (ciclo) g_secao = (ImGui::GetFrameCount() / 40) % cat_n(); }   // test: every category in turn
     {   static int busca_teste = -1;   // test: RDA_MENU_BUSCA=text fills the search box
         if (busca_teste < 0) { const char* e = getenv("RDA_MENU_BUSCA"); busca_teste = e != NULL; if (e) snprintf(g_busca, sizeof g_busca, "%s", e); } }
-    if (g_secao >= CAT_N) g_secao = 0;
+    if (g_secao >= cat_n()) g_secao = 0;
     // open animation
     static double ultimo = -10, aberto_em;
     const double agora = ImGui::GetTime();
@@ -2002,7 +2029,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
         int novo = g_secao;
         {
             const float ey0 = P0.y + TOPO + 18 * s;
-            const float eh = fminf(50 * s, (P1.y - RODAPE - ey0) / CAT_N);
+            const float eh = fminf(50 * s, (P1.y - RODAPE - ey0) / cat_n());
             static float marca_y = -1;
             const float alvo = ey0 + g_secao * eh;
             if (marca_y < 0) marca_y = alvo;
@@ -2013,7 +2040,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
                 d->AddRectFilled(ImVec2(P0.x, marca_y), ImVec2(P0.x + 3 * s, marca_y + eh), cor(ACENTO_VIVO));
             }
             static int hov_ant = -1; int hov_agora = -1;
-            for (int i = 0; i < CAT_N; i++)
+            for (int i = 0; i < cat_n(); i++)
             {
                 const ImVec2 a(P0.x, ey0 + i * eh), b(P0.x + LADO, ey0 + (i + 1) * eh);
                 const bool hov = !caixa && ImGui::IsMouseHoveringRect(a, b), sel = g_secao == i && !g_buscando;
@@ -2030,8 +2057,8 @@ extern "C" void imgui_desenha(MenuCfg* c)
             if (hov_agora >= 0 && hov_agora != hov_ant) ui_som(0);
             hov_ant = hov_agora;
         }
-        if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadL1) || ImGui::IsKeyPressed(ImGuiKey_Q))) { novo = (g_secao + CAT_N - 1) % CAT_N; g_busca[0] = 0; }
-        if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1) || ImGui::IsKeyPressed(ImGuiKey_E))) { novo = (g_secao + 1) % CAT_N; g_busca[0] = 0; }
+        if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadL1) || ImGui::IsKeyPressed(ImGuiKey_Q))) { novo = (g_secao + cat_n() - 1) % cat_n(); g_busca[0] = 0; }
+        if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1) || ImGui::IsKeyPressed(ImGuiKey_E))) { novo = (g_secao + 1) % cat_n(); g_busca[0] = 0; }
         static int cat_ant = -1; static double troca_em = -10; static float dir = 1;
         if (novo != g_secao) { dir = novo > g_secao ? 1.0f : -1.0f; g_secao = novo; ui_som(1); }
         if (cat_ant != g_secao) { if (cat_ant >= 0) troca_em = agora; cat_ant = g_secao; }
@@ -2058,7 +2085,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
             {   // every category, only the matching options, each tagged with its category
                 g_busca_hits = 0;
                 ImGui::Dummy(ImVec2(0, 10 * s));
-                for (int i = 0; i < CAT_N; i++) { g_busca_cat_nome = g_cat_nome[i]; categoria(c, i); }
+                for (int i = 0; i < cat_n(); i++) { g_busca_cat_nome = g_cat_nome[i]; categoria(c, i); }
                 g_busca_cat_nome = NULL;
                 if (!g_busca_hits)
                 {
@@ -2144,7 +2171,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
             if (px > x + 10 * s)
             {
                 prompt(d, ImVec2(px, py), "\xE2\x86\x90 \xE2\x86\x92", "Change", &w1); px += w1 + 18 * s;
-                if (prompt(d, ImVec2(px, py), "Q / E", "Category", &w2)) { g_secao = (g_secao + 1) % CAT_N; g_busca[0] = 0; ui_som(1); }
+                if (prompt(d, ImVec2(px, py), "Q / E", "Category", &w2)) { g_secao = (g_secao + 1) % cat_n(); g_busca[0] = 0; ui_som(1); }
                 px += w2 + 18 * s;
                 if (prompt(d, ImVec2(px, py), "Esc", "Back", &w3)) aberto = false;
             }
