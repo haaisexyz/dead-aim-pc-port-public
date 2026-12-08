@@ -857,6 +857,43 @@ int mod_replace_gunsight(Ctx* c)
 volatile int g_titulo_estado = -1, g_titulo_pronto, g_titulo_fase, g_titulo_cursor, g_titulo_min, g_titulo_max;
 volatile unsigned long g_titulo_v;           // VSync of the title's last update
 volatile int g_titulo_cmd;                   // pointer -> title: (kind << 8) | entry; kinds TITULO_*
+volatile unsigned int g_pc_menu_held, g_pc_menu_pressed;
+volatile unsigned int g_pc_abre_menu;
+
+// The game dispatches menu commands as pressed, repeated and held words.
+// Keyboard commands enter those words directly, after physical-pad decoding.
+static void pc_menu_palavras(uint32_t palavras[3])
+{
+    static unsigned long quadro = (unsigned long)-1;
+    static unsigned duracao[4];
+    static uint32_t cache[3];
+    if (quadro != g_vsync_count)
+    {
+        quadro = g_vsync_count;
+        cache[2] = __atomic_load_n(&g_pc_menu_held, __ATOMIC_ACQUIRE);
+        cache[0] = __atomic_exchange_n(&g_pc_menu_pressed, 0, __ATOMIC_ACQ_REL);
+        cache[1] = cache[0];
+        for (int i = 0; i < 4; ++i)
+        {
+            const uint32_t bit = PC_UI_UP << i;
+            if (!(cache[2] & bit) || (cache[0] & bit)) duracao[i] = 0;
+            else if (++duracao[i] >= 18 && (duracao[i] - 18) % 5 == 0) cache[1] |= bit;
+        }
+    }
+    memcpy(palavras, cache, sizeof cache);
+}
+
+static void pc_menu_despacha(Ctx* c)
+{
+    uint32_t palavras[3];
+    pc_menu_palavras(palavras);
+    for (int i = 0; i < 3; ++i) c->r[5 + i].uw |= palavras[i];
+}
+
+unsigned pc_menu_abre_consume(void)
+{
+    return __atomic_exchange_n(&g_pc_abre_menu, 0, __ATOMIC_ACQ_REL);
+}
 
 void f_0016FDA0(Ctx* c); void f_0016FDFC(Ctx* c); void f_0016FE58(Ctx* c);
 static void titulo_som(Ctx* c, void (*fn)(Ctx*))
@@ -907,14 +944,33 @@ static void titulo_gancho(Ctx* c)
     const uint32_t o = c->r[4].uw;
     if (!ok_end(o) || !ok_end(o + 0x9C0)) return;
     const int est = (int)rd32(o + 0x79C), fase = (int)rd32(o + 0x7B0);
+    static int abrir_options;
+    if (est < 17 || est > 20) abrir_options = 0;
+    if (est != 26)
+    {
+        uint32_t palavras[3];
+        pc_menu_palavras(palavras);
+        // The title's arguments point to the dispatcher stack words.
+        for (int i = 0; i < 3; ++i)
+        {
+            const uint32_t p = c->r[5 + i].uw;
+            if (palavras[i] && ok_end(p)) wr32(p, rd32(p) | palavras[i]);
+        }
+    }
     const int cmd = __atomic_exchange_n(&g_titulo_cmd, 0, __ATOMIC_ACQ_REL);
     const int pronto = (est == 17 && fase == 1) || (est == 20 && fase == 0) || est == 22;   // the phases that read the pad
     if (cmd && pronto)
     {
         const int tipo = cmd >> 8, item = cmd & 0xFF, cur = (int)rd32(o + 0x7C4);
         wr32(o + 0x96C, 0);   // the pointer counts as the player being there: no attract demo
-        if (est == 17 && tipo == TITULO_DECIDE)
-        {   if (titulo_sel(o + 0x79C, 0x12)) titulo_som(c, f_0016FDFC); }
+        if (est == 17 && (tipo == TITULO_DECIDE || tipo == TITULO_OPTIONS))
+        {
+            if (titulo_sel(o + 0x79C, 0x12))
+            {
+                abrir_options = tipo == TITULO_OPTIONS;
+                titulo_som(c, f_0016FDFC);
+            }
+        }
         else if (est == 20 && (tipo == TITULO_SOBRE || tipo == TITULO_DECIDE))
         {
             const int alvo = item == 0xFF ? cur : item;
@@ -942,6 +998,13 @@ static void titulo_gancho(Ctx* c)
             else if (tipo == TITULO_VOLTA)
             {   titulo_som(c, f_0016FE58); titulo_sel(o + 0x79C, 0x12); }
         }
+    }
+    // State 18 initializes the title. Once ready, enter its original Options task.
+    if (abrir_options && est == 20 && fase == 0)
+    {
+        abrir_options = 0;
+        titulo_sel(o + 0x7C4, 2);
+        titulo_sel(o + 0x79C, 25);
     }
     if (est == 5) cartao_gancho(c, o);
     g_titulo_estado = (int)rd32(o + 0x79C); g_titulo_fase = (int)rd32(o + 0x7B0);
@@ -1136,6 +1199,7 @@ volatile int g_opt_perg = 1;   // RESTART's question (screen 6): +0xAC4, 0 YES /
 volatile int g_opt_tela, g_opt_tipo, g_opt_tipo_max, g_opt_sub_foco;   // the screen (0 list, 1 GUNCON 2, 2 CONTROLLER, 4 MONITOR) and the button type shown
 volatile unsigned long g_opt_v;
 volatile int g_opt_cmd;   // (kind << 8) | id; kinds TITULO_SOBRE, TITULO_DECIDE, TITULO_VOLTA, OPT_ESQ, OPT_DIR
+volatile int g_opt_keybinds_pedido;
 static int opt_gira(uint32_t anel, int n, int id)
 {   // rotate the ring until the entry id is first (the order stays the game's)
     for (int k = 0; k < n; k++)
@@ -1202,7 +1266,7 @@ static void opt_pergunta(Ctx* c, uint32_t o, uint32_t palavra)
 int opt_vol_muda(int qual, int delta);   // win_main.c: 1 if the value changed
 static int s_opt_vol;
 static int opt_vol_ligado(void) { static int v = -1; if (v < 0) v = getenv("RDA_OPT_VOL_ANTIGO") == NULL; return v; }
-static void opt_vol_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uint32_t repete)
+static void opt_extra_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uint32_t repete, int primeiro, int ultimo)
 {
     if (!ok_end(palavra)) return;
     int k9 = -1; for (int i = 0; i < n; i++) if ((int)rd32(anel + 4 * i) == 9) k9 = i;
@@ -1215,12 +1279,17 @@ static void opt_vol_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uint3
     {
         tira = CIMA | BAIXO | ESQ | DIR | DECIDE;
         const int q = s_opt_vol - OPT_VOL_ID;
-        if (ev & CIMA) { if (q == 0) { s_opt_vol = 0; opt_gira(anel, n, 9); } else s_opt_vol--; titulo_som(c, f_0016FDA0); }
-        else if (ev & BAIXO) { if (q == 2) { s_opt_vol = 0; opt_gira(anel, n, depois); } else s_opt_vol++; titulo_som(c, f_0016FDA0); }
+        if (ev & CIMA) { if (s_opt_vol == primeiro) { s_opt_vol = 0; opt_gira(anel, n, 9); } else s_opt_vol--; titulo_som(c, f_0016FDA0); }
+        else if (ev & BAIXO) { if (s_opt_vol == ultimo) { s_opt_vol = 0; opt_gira(anel, n, depois); } else s_opt_vol++; titulo_som(c, f_0016FDA0); }
+        else if (s_opt_vol == OPT_KEYBINDS_ID)
+        {
+            if (w & (DECIDE | PC_UI_START)) __atomic_store_n(&g_opt_keybinds_pedido, 1, __ATOMIC_RELEASE);
+            tira |= PC_UI_START;
+        }
         else if (ev & (ESQ | DIR)) { if (opt_vol_muda(q, ev & ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0); }
     }
-    else if ((int)rd32(anel) == 9 && (ev & BAIXO)) { s_opt_vol = OPT_VOL_ID; tira = BAIXO; titulo_som(c, f_0016FDA0); }
-    else if ((int)rd32(anel) == depois && depois != 9 && (ev & CIMA)) { s_opt_vol = OPT_VOL_ID + 2; tira = CIMA; titulo_som(c, f_0016FDA0); }
+    else if ((int)rd32(anel) == 9 && (ev & BAIXO)) { s_opt_vol = primeiro; tira = BAIXO; titulo_som(c, f_0016FDA0); }
+    else if ((int)rd32(anel) == depois && depois != 9 && (ev & CIMA)) { s_opt_vol = ultimo; tira = CIMA; titulo_som(c, f_0016FDA0); }
     if (tira) { wr32(palavra, w & ~tira); if (ok_end(repete)) wr32(repete, rw & ~tira); }
 }
 static void opt_gancho(Ctx* c)
@@ -1238,18 +1307,26 @@ static void opt_gancho(Ctx* c)
     const int n = (int)rd32(anel + 0x48);
     if (n < 1 || n > 16) return;
     const int vol = opt_vol_ligado() && n <= 13;
+    const int keybinds = g_titulo_estado == 26 && n + (vol ? 3 : 0) < 16;
+    const int primeiro = vol ? OPT_VOL_ID : OPT_KEYBINDS_ID;
+    const int ultimo = keybinds ? OPT_KEYBINDS_ID : OPT_VOL_ID + 2;
     if (g_vsync_count - __atomic_load_n(&g_opt_v, __ATOMIC_ACQUIRE) > 4) s_opt_vol = 0;   // the list just opened
-    if (vol) opt_vol_teclas(c, anel, n, palavra, c->r[6].uw); else s_opt_vol = 0;
+    if (s_opt_vol < primeiro || s_opt_vol > ultimo) s_opt_vol = 0;
+    if (vol || keybinds) opt_extra_teclas(c, anel, n, palavra, c->r[6].uw, primeiro, ultimo);
     const int cmd = __atomic_exchange_n(&g_opt_cmd, 0, __ATOMIC_ACQ_REL);
     if (cmd)
     {
         const int tipo = cmd >> 8, id = cmd & 0xFF, atual = (int)rd32(anel);
         if (tipo == TITULO_VOLTA) { if (ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 22); }
-        else if (vol && id >= OPT_VOL_ID && id < OPT_VOL_ID + 3)
+        else if (id >= primeiro && id <= ultimo)
         {   // one of the port's rows: the pointer chose it or clicked its arrows
             if (id != s_opt_vol && tipo == TITULO_SOBRE) titulo_som(c, f_0016FDA0);
             s_opt_vol = id;
-            if ((tipo == OPT_ESQ || tipo == OPT_DIR) && opt_vol_muda(id - OPT_VOL_ID, tipo == OPT_ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0);
+            if (id == OPT_KEYBINDS_ID)
+            {
+                if (tipo == TITULO_DECIDE) __atomic_store_n(&g_opt_keybinds_pedido, 1, __ATOMIC_RELEASE);
+            }
+            else if ((tipo == OPT_ESQ || tipo == OPT_DIR) && opt_vol_muda(id - OPT_VOL_ID, tipo == OPT_ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0);
         }
         else if (opt_gira(anel, n, id))
         {
@@ -1270,7 +1347,7 @@ static void opt_gancho(Ctx* c)
         for (int i = 0; i < n; i++)
         {
             ids[m++] = (int)rd32(anel + 4 * ((k0 + i) % n));
-            if (vol && ids[m - 1] == 9) for (int q = 0; q < 3; q++) ids[m++] = OPT_VOL_ID + q;   // the port's rows
+            if (ids[m - 1] == 9) for (int id = primeiro; id <= ultimo; ++id) ids[m++] = id;
         }
         for (int i = 0; i < m; i++) g_opt_ids[i] = ids[i];
         g_opt_n = m;
@@ -1558,6 +1635,7 @@ void mods_inicia(void)
     // inventory, OPTION, Load/Save Games, the title, GET ITEM); without them the game draws and runs its own menus
     extern int g_classico;
     for (unsigned i = g_classico ? 10 : 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
+    g_cov[(0x001C6A90 >> 2) & 0xFFFFF] = 2;
     if (g_shoulder_aim)
         for (unsigned i = 0; i < sizeof shoulder_hooks / sizeof shoulder_hooks[0]; ++i)
             g_cov[(shoulder_hooks[i] >> 2) & 0xFFFFF] = 2;
@@ -1591,6 +1669,7 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
 {
     switch (a)
     {
+    case 0x001C6A90: pc_menu_despacha(c); break;
     case 0x001C25D8: mv_gancho(c); break;
     case 0x001A8584: fv_gancho(c); break;
     case 0x001A4350: inv_pai_gancho(c); break;

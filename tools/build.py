@@ -142,6 +142,7 @@ def main():
     py = sys.executable
     gcc = os.path.join(a.gcc_dir, "gcc.exe") if a.gcc_dir else "gcc"
     gxx = os.path.join(a.gcc_dir, "g++.exe") if a.gcc_dir else "g++"
+    windres = os.path.join(a.gcc_dir, "windres.exe") if a.gcc_dir else "windres"
     if a.gcc_dir:
         os.environ["PATH"] = a.gcc_dir + os.pathsep + os.environ.get("PATH", "")
         # GCC's temporary files go next to the tools (the launcher keeps them in a plain-ASCII folder)
@@ -244,7 +245,13 @@ def main():
         src = os.path.join(RECOMP, "imgui", f + ".cpp"); obj = os.path.join(OBJ, "im_" + f + ".o")
         jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], []))
     src = os.path.join(RECOMP, "menu_imgui.cpp"); obj = os.path.join(OBJ, "menu_imgui.o")
-    jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], [os.path.join(RECOMP, n) for n in ("menu_cfg.h", "menu_dev.inc", "dev_api.h", "port_hud.h")]))
+    jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)],
+                 [os.path.join(RECOMP, n) for n in ("menu_cfg.h", "menu_dev.inc", "dev_api.h", "port_hud.h", "entrada_pc.h")]))
+    resources = os.path.join(ROOT, "runtime")
+    src = os.path.join(resources, "rda.rc")
+    obj = os.path.join(OBJ, "res.o")
+    jobs.append((src, obj, [windres, "-I", rel(resources), "-i", rel(src), "-O", "coff", "-o", rel(obj)],
+                 [os.path.join(resources, "rda.ico")]))
     for backend in ("dx11_window", "dx12_window"):
         src = os.path.join(RECOMP, backend + ".cpp"); obj = os.path.join(OBJ, backend + ".o")
         headers = [backend + ".h", "dx_output.h"]
@@ -263,7 +270,7 @@ def main():
 
     # Compiler identity and the full build recipe invalidate cached objects.
     build_key = hashlib.sha256()
-    for tool in (gcc, gxx):
+    for tool in (gcc, gxx, windres):
         build_key.update(run([tool, "--version"]).encode("utf-8"))
     build_key.update(file_hash([__file__]).encode("ascii"))
     build_stamp = os.path.join(OBJ, "build-key.txt")

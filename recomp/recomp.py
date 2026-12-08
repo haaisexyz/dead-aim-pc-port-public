@@ -198,6 +198,9 @@ class Func:
                 s.emit_branch(a, w, i, op)
             else:
                 s.emit(a, w, i, op)
+                if a == 0x0021D040:
+                    # Merge native PC map and inventory requests into the gameplay dispatcher.
+                    out.append('c->r[6].uw |= pc_menu_abre_consume();')
             a += 4
         if s.end in s.g.starts: out.append('%s return;   /* queda para a próxima função */' % s.g.call(s.end))
         else: out.append('return;')

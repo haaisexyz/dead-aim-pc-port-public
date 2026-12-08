@@ -155,22 +155,25 @@ static void categoria_dev(MenuCfg* c)
             }
             ImGui::EndTable();
         }
-        const int alvo = busca[0] ? atoi(busca) : -1;
-        int mostrados = 0;
-        ImGui::Indent(16 * g_s);
-        for (int i = 1; i < 1024 && mostrados < 64; i++)
+        if (!g_buscando)
         {
-            const int v = (e.flags[banco * 32 + (i >> 5)] >> (i & 31)) & 1;
-            if (alvo >= 0 ? i != alvo : !v) continue;
-            ImGui::PushID(banco * 1024 + i);
-            bool b = v != 0; char t[24]; snprintf(t, sizeof t, "%c%04d", 'A' + banco, i);
-            if (ImGui::Checkbox(t, &b)) dev_pede(DEV_CMD_FLAG, banco, i | (b ? 0x10000 : 0));
-            ImGui::PopID();
-            if (++mostrados % 6) ImGui::SameLine(0, 18 * g_s);
+            const int alvo = busca[0] ? atoi(busca) : -1;
+            int mostrados = 0;
+            ImGui::Indent(16 * g_s);
+            for (int i = 1; i < 1024 && mostrados < 64; i++)
+            {
+                const int v = (e.flags[banco * 32 + (i >> 5)] >> (i & 31)) & 1;
+                if (alvo >= 0 ? i != alvo : !v) continue;
+                ImGui::PushID(banco * 1024 + i);
+                bool b = v != 0; char t[24]; snprintf(t, sizeof t, "%c%04d", 'A' + banco, i);
+                if (ImGui::Checkbox(t, &b)) dev_pede(DEV_CMD_FLAG, banco, i | (b ? 0x10000 : 0));
+                ImGui::PopID();
+                if (++mostrados % 6) ImGui::SameLine(0, 18 * g_s);
+            }
+            if (!mostrados) ImGui::TextDisabled(alvo >= 0 ? "No such flag." : "No flag set in this bank.");
+            ImGui::NewLine();
+            ImGui::Unindent(16 * g_s);
         }
-        if (!mostrados) ImGui::TextDisabled(alvo >= 0 ? "No such flag." : "No flag set in this bank.");
-        ImGui::NewLine();
-        ImGui::Unindent(16 * g_s);
     }
     nota("Flag names are not known yet: the list shows numbers. Changed flags appear in the overlay with their bank and number.");
 

@@ -126,6 +126,7 @@ int mod_replace_gunsight(Ctx* c);
 int mod_replace_hud(Ctx* c, unsigned sprite);
 void mod_scale_player_step(uint32_t player, uint32_t step);
 int mod_keep_shoulder_aim(uint32_t player);
+unsigned pc_menu_abre_consume(void);
 #define EE_TRACE(a) (g_trace_ring[(g_trace_pos++) & 255] = (a), g_cov[((a) >> 2) & 0xFFFFF] == 2 ? mod_gancho(c, (a)) : (void)(g_cov[((a) >> 2) & 0xFFFFF] = 1))
 
 // ------------------------------------------------------------------ funções nativas (C++ legível, fase 2)

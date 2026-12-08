@@ -44,20 +44,30 @@ enum { MENU_SENS, MENU_INV, MENU_MOUSE, MENU_BESQ, MENU_BDIR, MENU_VOL, MENU_FPS
 int  imgui_inicia(void* hwnd);                    // depois do OpenGL pronto; 0 se não deu (usa o menu antigo)
 int  imgui_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long long lp);   // 1 = o menu usou a mensagem
 void imgui_desenha(MenuCfg* c);                   // desenha o menu por cima do jogo (no OpenGL atual)
+void imgui_f1_inicia_prefs(const char* raiz, int tecla_launcher, const char* nome_launcher);
+int  imgui_f1_usa_tecla(unsigned tecla, int menu_aberto);
+void imgui_f1_overlay(int w, int h, int menu_aberto);
+void imgui_keybinds(int w, int h);
+int imgui_keybinds_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long long lp);
+int imgui_keybinds_tecla(unsigned tecla);
+void imgui_keybinds_reinicia(void);
+void menu_keybinds_fecha(void);
 // sair do jogo: botão QUIT GAME nos menus do jogo (retângulo em pixels da janela) e a caixa de confirmação
 void imgui_botao_sair_ret(int W, int H, float r[4]);
 void imgui_botao_sair(int W, int H, int mx, int my);
 void imgui_pede_sair(int do_jogo);                // abre a caixa no próximo quadro do menu F1
 void ui_som(int tipo);                            // som da interface: 0 mover, 1 confirmar, 2 voltar
 // ---- the title's menus, drawn by the port (mods.c titulo_*: state of the game's title task) ----
-enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3 };   // g_titulo_cmd = (kind << 8) | entry (0xFF: the current one)
+enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3, TITULO_OPTIONS = 6 };
 extern volatile int g_titulo_estado, g_titulo_pronto, g_titulo_cursor, g_titulo_min, g_titulo_max, g_titulo_cmd;
+extern int g_titulo_options_mouse;
 int titulo_nativo(void);                          // 1 while the port draws the title's menu (the game's text hidden)
 void imgui_titulo(int W, int H, float ix, float iy, float iw, float ih);   // over the game image (window pixels)
 // where the entries sit, in game-screen coordinates (640x480): the same spots as the game's text
 #define TITULO_MENU_X 320.0f
 #define TITULO_MENU_Y0 330.0f                     // LOAD GAME, then every TITULO_MENU_DY
 #define TITULO_MENU_DY 40.0f
+#define TITULO_OPTIONS_Y 407.0f
 #define TITULO_DIF_Y 366.0f                       // EASY / NORMAL / HARD, centred on TITULO_DIF_X0 + i * TITULO_DIF_DX
 #define TITULO_DIF_X0 220.0f
 #define TITULO_DIF_DX 100.0f
@@ -262,6 +272,8 @@ void imgui_opt(int W, int H, float ix, float iy, float iw, float ih);
 // (EXIT at the bottom; RESTART, in play only, just above it: the two that leave the screen sit apart from the settings)
 // The port's rows after MOVIE CAPTIONS: MASTER VOLUME, MUSIC, SOUND EFFECTS (mods.c opt_vol_teclas; values 0..100)
 #define OPT_VOL_ID 20
+#define OPT_KEYBINDS_ID 23
+extern volatile int g_opt_keybinds_pedido;
 int opt_vol_le(int qual);   // win_main.c: 0 master, 1 music, 2 sound effects
 static inline int opt_tem_valor(int id) { return id == 6 || id == 8 || id == 9 || (id >= OPT_VOL_ID && id < OPT_VOL_ID + 3); }
 static inline float opt_linha_y(int i, int id) { return id == 13 ? OPT_SAIR_Y : id == 12 ? OPT_SAIR_Y - OPT_DY : OPT_Y0 + i * OPT_DY; }
@@ -297,6 +309,8 @@ static inline int opt_item_em(float gx, float gy, int* parte)
 }
 static inline int titulo_item_em(int estado, float gx, float gy)
 {
+    if (estado == 17 && fabsf(gx - 320.0f) <= 80 && fabsf(gy - TITULO_OPTIONS_Y) <= 15)
+        return OPT_KEYBINDS_ID;
     if (estado == 20) {
         for (int i = 0; i < 3; i++) { const float y = TITULO_MENU_Y0 + i * TITULO_MENU_DY;
             if (gy >= y - TITULO_MENU_DY * 0.5f && gy < y + TITULO_MENU_DY * 0.5f && gx >= TITULO_MENU_X - 110 && gx <= TITULO_MENU_X + 110) return i; }

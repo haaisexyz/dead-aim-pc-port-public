@@ -7,7 +7,7 @@
 // Build (no extra dependencies, uses the C# compiler that ships with Windows):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize
 //     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll
-//     /win32icon:launcher\app.ico /out:"Resident Evil Dead Aim.exe" launcher\Launcher.cs
+//     /win32icon:runtime\rda.ico /out:"Resident Evil Dead Aim.exe" launcher\Launcher.cs
 //   (or run launcher\build.cmd)
 //
 // After the player chooses Prepare the game, the launcher downloads the
@@ -41,9 +41,9 @@ using System.Xml;
 [assembly: System.Reflection.AssemblyCompany("haaisexyz")]
 [assembly: System.Reflection.AssemblyProduct("Resident Evil: Dead Aim PC port")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License, haaisexyz")]
-[assembly: System.Reflection.AssemblyVersion("1.3.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.3.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("alpha 1.3.3")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("alpha 1.4.0")]
 
 static class Program
 {
@@ -645,7 +645,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "alpha 1.3.3";
+    const string Version = "alpha 1.4.0";
 #endif
     float k = 1f;
 

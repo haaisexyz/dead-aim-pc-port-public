@@ -21,6 +21,8 @@ recomp/fsr_gl.h
 
 # Per-user files written while playing
 config/rda.ini
+/config/f1.ini
+/config/keybinds.ini
 config/rda.ini.*.tmp
 texture-source/
 recovery/

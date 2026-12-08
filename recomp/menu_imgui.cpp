@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <float.h>
+#include <chrono>
 #ifndef MENU_TESTE
 #include <windows.h>
 #include <mmsystem.h>
@@ -16,6 +17,7 @@
 #include "imgui/imgui.h"
 #include "imgui/imgui_impl_opengl2.h"
 #include "menu_cfg.h"
+#include "entrada_pc.h"
 #include "port_hud.h"
 #include "dev_api.h"
 #ifndef MENU_TESTE
@@ -203,7 +205,7 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
 // corners, hairline rules. Small-caps headings with letter spacing recall stencilled labels on ship equipment.
 static ImFont* g_ui_semi;          // Segoe UI Semibold: headings and the selected category
 static float g_s = 1.0f;           // menu scale (DPI)
-// F1 style: the full-screen settings screen (default since 2026-12-02); RDA_MENU_SIMPLES=1 brings back the plain
+// F1 style: the movable settings panel. RDA_MENU_SIMPLES=1 brings back the plain
 // Dear ImGui window of 2026-12-01.
 static bool g_simples = false;
 static int g_secao = -1;           // selected category
@@ -217,6 +219,98 @@ static const ImVec4 ACENTO_VIVO(0.80f, 0.17f, 0.14f, 1.0f);  // the same red, ho
 static const ImVec4 TEXTO(0.88f, 0.87f, 0.84f, 1.0f);        // slightly desaturated white
 static const ImVec4 APAGADO(0.52f, 0.52f, 0.50f, 1.0f);
 static const ImVec4 PAINEL(0.032f, 0.035f, 0.038f, 0.94f);
+static const ImVec4 F1_AZUL(0.24f, 0.60f, 0.91f, 1);
+static const ImVec4 F1_FUNDO(0.078f, 0.080f, 0.085f, 1);
+static const ImVec4 F1_PAINEL(0.067f, 0.069f, 0.073f, 1);
+static const ImVec4 F1_BORDA(0.20f, 0.21f, 0.22f, 1);
+static const ImVec4 F1_SECUNDARIO(0.68f, 0.70f, 0.72f, 1);
+static const char* const F1_FONTES[] = { "85%", "100%", "115%", "130%" };
+static const int F1_FONTES_PCT[] = { 85, 100, 115, 130 };
+static const char* const F1_TAMANHOS[] = { "70%", "80%", "90%", "100%", "110%", "120%", "130%" };
+static const char* const F1_ESCALAS[] = { "Auto", "100%", "115%", "130%", "150%", "175%", "200%" };
+static const float F1_ESCALA_FATOR[] = { 1.0f, 1.0f, 1.15f, 1.30f, 1.50f, 1.75f, 2.00f };
+static const char* const F1_ATALHOS[] = {
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+};
+
+struct F1Layout
+{
+    int fonte = 1;
+    int largura = 3;
+    int altura = 3;
+    int escala = 0;
+    int atalho = -1;  // Use the launcher's shortcut until the player selects an override.
+    int x = 500, y = 500;   // Position in thousandths of the available travel.
+};
+static F1Layout g_f1;
+static bool g_f1_pendente;
+static unsigned g_f1_tecla_launcher = 0x70;
+static char g_f1_nome_launcher[64] = "F1";
+static struct {
+    ImVec2 min, max, origem, curso, pega;
+    float borda;
+    bool habilitado, movendo;
+} g_f1_puxador;
+
+static const char* f1_nome_tecla()
+{
+    return g_f1.atalho < 0 ? g_f1_nome_launcher : F1_ATALHOS[g_f1.atalho];
+}
+
+extern "C" int imgui_f1_usa_tecla(unsigned tecla, int menu_aberto)
+{
+    if (menu_aberto && tecla >= 'A' && tecla <= 'Z' && ImGui::GetIO().WantTextInput) return 0;
+    if (g_f1.atalho < 0) return tecla == g_f1_tecla_launcher || tecla == 0x70;
+    const unsigned atalho = g_f1.atalho < 12 ? 0x70 + g_f1.atalho : f1_nome_tecla()[0];
+    return tecla == atalho;
+}
+
+#ifndef MENU_TESTE
+static char g_f1_arquivo[MAX_PATH * 2];
+
+static int f1_le(const char* chave, int padrao, int maximo)
+{
+    const unsigned v = GetPrivateProfileIntA("F1", chave, padrao, g_f1_arquivo);
+    return v <= (unsigned)maximo ? (int)v : padrao;
+}
+
+extern "C" void imgui_f1_inicia_prefs(const char* raiz, int tecla_launcher, const char* nome_launcher)
+{
+    g_f1_tecla_launcher = (unsigned)tecla_launcher;
+    snprintf(g_f1_nome_launcher, sizeof g_f1_nome_launcher, "%s", tecla_launcher == VK_F1 ? "F1" : nome_launcher);
+    snprintf(g_f1_arquivo, sizeof g_f1_arquivo, "%s\\config", raiz);
+    CreateDirectoryA(g_f1_arquivo, NULL);
+    strcat(g_f1_arquivo, "\\f1.ini");
+    g_f1.fonte = f1_le("font", g_f1.fonte, IM_ARRAYSIZE(F1_FONTES) - 1);
+    g_f1.largura = f1_le("width", g_f1.largura, IM_ARRAYSIZE(F1_TAMANHOS) - 1);
+    g_f1.altura = f1_le("height", g_f1.altura, IM_ARRAYSIZE(F1_TAMANHOS) - 1);
+    g_f1.escala = f1_le("scale", g_f1.escala, IM_ARRAYSIZE(F1_ESCALAS) - 1);
+    g_f1.atalho = f1_le("shortcut", g_f1.atalho, IM_ARRAYSIZE(F1_ATALHOS) - 1);
+    g_f1.x = f1_le("x", g_f1.x, 1000);
+    g_f1.y = f1_le("y", g_f1.y, 1000);
+}
+#endif
+
+static void f1_salva_layout()
+{
+    if (!g_f1_pendente) return;
+#ifndef MENU_TESTE
+    if (g_f1_arquivo[0])
+    {
+        char valores[160]{};
+        const int n = snprintf(valores, sizeof valores,
+                               "font=%d\nwidth=%d\nheight=%d\nscale=%d\nshortcut=%d\nx=%d\ny=%d\n",
+                               g_f1.fonte, g_f1.largura, g_f1.altura, g_f1.escala, g_f1.atalho, g_f1.x, g_f1.y);
+        for (int i = 0; i < n; ++i)
+            if (valores[i] == '\n') valores[i] = '\0';
+        if (!WritePrivateProfileSectionA("F1", valores, g_f1_arquivo))
+            fprintf(stderr, "[menu] Could not save F1 preferences (Windows error %lu)\n", GetLastError());
+    }
+#endif
+    g_f1_pendente = false;
+}
 
 // ---- interface sounds: two short synthesized clicks, played from memory (no files, no game audio channel) ----
 static int* g_som_on;              // config ui_sons
@@ -363,6 +457,32 @@ extern "C" int imgui_wndproc(void* hwnd, unsigned msg, unsigned long long wp, lo
 {
     if (!g_ok) return 0;
 #ifndef MENU_TESTE
+    auto& p = g_f1_puxador;
+    const float x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+    if (msg == WM_LBUTTONDOWN && p.habilitado &&
+        x >= p.min.x && x < p.max.x && y >= p.min.y && y < p.max.y)
+    {
+        p.pega = ImVec2(x - p.origem.x, y - p.origem.y);
+        p.movendo = true;
+    }
+    if (p.movendo && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP))
+    {
+        auto pos_mil = [&](float mouse, float ajuste, float viagem) {
+            return (int)lroundf(fminf(1000, fmaxf(0, (mouse - ajuste - p.borda) * 1000 / viagem)));
+        };
+        const int nx = pos_mil(x, p.pega.x, p.curso.x), ny = pos_mil(y, p.pega.y, p.curso.y);
+        if (nx != g_f1.x || ny != g_f1.y)
+        {
+            g_f1.x = nx;
+            g_f1.y = ny;
+            g_f1_pendente = true;
+        }
+    }
+    if (msg == WM_LBUTTONUP || msg == WM_CANCELMODE || msg == WM_CAPTURECHANGED || msg == WM_KILLFOCUS)
+    {
+        if (p.movendo) f1_salva_layout();
+        p.movendo = false;
+    }
     return ImGui_ImplWin32_WndProcHandler((HWND)hwnd, msg, (WPARAM)wp, (LPARAM)lp) ? 1 : 0;
 #else
     (void)hwnd; (void)msg; (void)wp; (void)lp; return 0;
@@ -427,135 +547,81 @@ static bool contem(const char* texto, const char* parte)
 
 // segmented control: every value side by side in one flat strip; the chosen cell is lit and underlined in red.
 // Click a value, or use the arrow keys / d-pad with the row focused.
-static bool segmentos(const char* id, int* v, const char* const* itens, int n)
-{
-    int x = *v; if (x < 0 || x >= n) x = 0;
-    const float fh = ImGui::GetFrameHeight(), w = ImGui::CalcItemWidth(), sw = w / n;
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(w, fh));
-    const bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused();
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    int nx = x;
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) { int k = (int)((m.x - p.x) / sw); nx = k < 0 ? 0 : k >= n ? n - 1 : k; }
-    if (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft)) && nx > 0) nx--;
-    if (foc && (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight)) && nx < n - 1) nx++;
-    const bool mudou = nx != x;
-    if (mudou) { *v = nx; ui_som(1); }
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    d->AddRectFilled(p, ImVec2(p.x + w, p.y + fh), cor(ImVec4(1, 1, 1, hov ? 0.055f : 0.035f)));
-    d->AddRect(p, ImVec2(p.x + w, p.y + fh), cor(ImVec4(1, 1, 1, 0.07f)));
-    const float pos = anima(ImGui::GetItemID(), (float)nx, 20.0f);
-    const ImVec2 a(p.x + pos * sw + 1, p.y + 1), b(p.x + (pos + 1) * sw - 1, p.y + fh - 1);
-    d->AddRectFilled(a, b, cor(ImVec4(1, 1, 1, foc ? 0.13f : 0.10f)));
-    d->AddRectFilled(ImVec2(a.x, b.y - 2 * g_s), b, cor(ACENTO_VIVO));
-    for (int i = 0; i < n; i++)
-    {
-        const float x0 = p.x + i * sw;
-        if (i) d->AddRectFilled(ImVec2(x0, p.y + 7 * g_s), ImVec2(x0 + 1, p.y + fh - 7 * g_s), cor(ImVec4(1, 1, 1, 0.06f)));
-        const bool hi = hov && m.x >= x0 && m.x < x0 + sw;
-        if (hi && i != nx) d->AddRectFilled(ImVec2(x0 + 1, p.y + 1), ImVec2(x0 + sw - 1, p.y + fh - 1), cor(ImVec4(1, 1, 1, 0.04f)));
-        const ImVec2 ts = ImGui::CalcTextSize(itens[i]);
-        const float sel = fmaxf(0, 1 - fabsf(pos - i));
-        const ImVec4 col = mistura(ImVec4(APAGADO.x, APAGADO.y, APAGADO.z, hi ? 1.0f : 0.95f), TEXTO, fmaxf(sel, hi ? 0.6f : 0.0f));
-        d->PushClipRect(ImVec2(x0 + 4 * g_s, p.y), ImVec2(x0 + sw - 4 * g_s, p.y + fh), true);
-        d->AddText(ImVec2(x0 + (sw - ts.x) * 0.5f, p.y + (fh - ts.y) * 0.5f - 1), cor(col), itens[i]);
-        d->PopClipRect();
-    }
-    return mudou;
-}
-// on/off: a square check box followed by On / Off; the whole control is clickable
+// Square status light with the same on/off behavior and keyboard shortcuts.
 static bool chave(const char* id, int* v)
 {
-    if (g_simples) { bool b = *v != 0; if (!ImGui::Checkbox(id, &b)) return false; *v = b ? 1 : 0; return true; }
+    bool enabled = *v != 0;
+    if (g_simples)
+    {
+        if (!ImGui::Checkbox(id, &enabled)) return false;
+        *v = enabled;
+        return true;
+    }
     const float fh = ImGui::GetFrameHeight(), w = ImGui::CalcItemWidth();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(fminf(w, 140 * g_s), fh));
+    bool mudou = ImGui::InvisibleButton(id, ImVec2(fminf(w, 100 * g_s), fh),
+                                        ImGuiButtonFlags_EnableNav);
     const bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused();
-    bool mudou = false;
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) ||
-        (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_RightArrow) ||
-                 ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight))))
-    { *v = !*v; mudou = true; ui_som(1); }
+    mudou |= foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_RightArrow) ||
+                     ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight));
+    if (mudou) { *v = !*v; ui_som(1); }
+
     ImDrawList* d = ImGui::GetWindowDrawList();
-    const float t = anima(ImGui::GetItemID(), *v ? 1.0f : 0.0f, 22.0f);
-    const float bs = 18 * g_s; const ImVec2 a(p.x, p.y + (fh - bs) * 0.5f), b(a.x + bs, a.y + bs);
-    d->AddRectFilled(a, b, cor(mistura(ImVec4(1, 1, 1, hov ? 0.07f : 0.04f), ACENTO, t)));
-    d->AddRect(a, b, cor(mistura(ImVec4(1, 1, 1, hov || foc ? 0.45f : 0.25f), ACENTO_VIVO, t)), 0, 0, 1.2f * g_s);
-    if (t > 0.05f)
-    {   // check mark drawn with two strokes, growing in
-        const ImVec2 c0(a.x + bs * 0.22f, a.y + bs * 0.52f), c1(a.x + bs * 0.42f, a.y + bs * 0.72f), c2(a.x + bs * 0.80f, a.y + bs * 0.28f);
-        const ImU32 k = cor(TEXTO, t);
-        d->AddLine(c0, c1, k, 2.0f * g_s);
-        d->AddLine(c1, ImVec2(c1.x + (c2.x - c1.x) * t, c1.y + (c2.y - c1.y) * t), k, 2.0f * g_s);
-    }
-    const char* rot = *v ? "On" : "Off";
-    d->AddText(ImVec2(b.x + 12 * g_s, p.y + (fh - ImGui::GetFontSize()) * 0.5f - 1), cor(*v ? TEXTO : APAGADO), rot);
-    return mudou;
-}
-// a value from a list: segments when every value fits side by side, else  < value >  with position ticks
-static bool escolha(const char* id, int* v, const char* const* itens, int n)
-{
-    if (g_simples) { int x = *v < 0 || *v >= n ? 0 : *v; if (!ImGui::Combo(id, &x, itens, n)) return false; *v = x; return true; }
-    const float w = ImGui::CalcItemWidth();
-    float maior = 0;
-    for (int i = 0; i < n; i++) maior = fmaxf(maior, ImGui::CalcTextSize(itens[i]).x);
-    if (n <= 5 && maior + 22 * g_s <= w / n) return segmentos(id, v, itens, n);
-    int x = *v; if (x < 0 || x >= n) x = 0;
-    const float fh = ImGui::GetFrameHeight();
-    ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(w, fh));
-    const bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused();
-    int nx = x;
-    const float bw = fh;   // square arrow buttons at both ends
-    const ImVec2 mp = ImGui::GetIO().MousePos;
-    const bool hl = hov && mp.x < p.x + bw, hr = hov && mp.x > p.x + w - bw;
-    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) nx += mp.x < p.x + w * 0.5f ? -1 : 1;
-    if (hov && ImGui::GetIO().MouseWheel != 0 && ImGui::IsKeyDown(ImGuiMod_Shift)) nx += ImGui::GetIO().MouseWheel > 0 ? -1 : 1;
-    if (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft))) nx--;
-    if (foc && (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight))) nx++;
-    if (nx < 0) nx = 0;
-    if (nx >= n) nx = n - 1;
-    const bool mudou = nx != x;
-    if (mudou) { *v = nx; ui_som(1); }
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 b(p.x + w, p.y + fh);
-    d->AddRectFilled(p, b, cor(ImVec4(1, 1, 1, hov ? 0.055f : 0.035f)));
-    d->AddRect(p, b, cor(ImVec4(1, 1, 1, 0.07f)));
-    const bool pe = nx > 0, pd = nx < n - 1;
-    d->AddRectFilled(ImVec2(p.x + 1, p.y + 1), ImVec2(p.x + bw, b.y - 1), cor(hl && pe ? ACENTO : ImVec4(1, 1, 1, 0.04f)));
-    d->AddRectFilled(ImVec2(b.x - bw, p.y + 1), ImVec2(b.x - 1, b.y - 1), cor(hr && pd ? ACENTO : ImVec4(1, 1, 1, 0.04f)));
-    const float ar = 3.6f * g_s;
-    const ImVec2 ce(p.x + bw * 0.5f, p.y + fh * 0.5f), cd(b.x - bw * 0.5f, p.y + fh * 0.5f);
-    d->AddTriangleFilled(ImVec2(ce.x - ar * 0.7f, ce.y), ImVec2(ce.x + ar * 0.6f, ce.y - ar), ImVec2(ce.x + ar * 0.6f, ce.y + ar), cor(TEXTO, pe ? 0.9f : 0.15f));
-    d->AddTriangleFilled(ImVec2(cd.x + ar * 0.7f, cd.y), ImVec2(cd.x - ar * 0.6f, cd.y - ar), ImVec2(cd.x - ar * 0.6f, cd.y + ar), cor(TEXTO, pd ? 0.9f : 0.15f));
-    const char* t = itens[nx];
-    const ImVec2 ts = ImGui::CalcTextSize(t);
-    d->PushClipRect(ImVec2(p.x + bw, p.y), ImVec2(b.x - bw, b.y), true);
-    d->AddText(ImVec2(p.x + (w - ts.x) * 0.5f, p.y + (fh - ts.y) * 0.5f - (n > 1 ? 2 * g_s : 0)), cor(TEXTO), t);
-    d->PopClipRect();
-    if (n > 1 && n <= 16)
-    {   // position ticks under the value
-        const float gap = 7 * g_s, tw = 4 * g_s, x0 = p.x + w * 0.5f - gap * (n - 1) * 0.5f, y = b.y - 5 * g_s;
-        for (int i = 0; i < n; i++) d->AddRectFilled(ImVec2(x0 + gap * i - tw * 0.5f, y), ImVec2(x0 + gap * i + tw * 0.5f, y + 1.5f * g_s), i == nx ? cor(ACENTO_VIVO) : cor(TEXTO, 0.20f));
-    }
+    const float size = 9 * g_s;
+    const ImVec2 a(p.x + 3 * g_s, p.y + (fh - size) * 0.5f), b(a.x + size, a.y + size);
+    d->AddRectFilled(a, b, cor(*v ? F1_AZUL : F1_BORDA));
+    d->AddRect(a, b, cor(hov || foc ? TEXTO : F1_BORDA));
+    d->AddText(ImVec2(b.x + 9 * g_s, p.y + (fh - ImGui::GetFontSize()) * 0.5f),
+               cor(*v ? TEXTO : F1_SECUNDARIO), *v ? "On" : "Off");
     return mudou;
 }
 
-// heading of a group of options (hidden while searching): a red tick, a stencilled label and a hairline
+// Open the list to choose a value, or use arrows/Shift-wheel to step through it.
+static bool escolha(const char* id, int* v, const char* const* itens, int n)
+{
+    int x = *v < 0 || *v >= n ? 0 : *v;
+    if (g_simples)
+    {
+        if (!ImGui::Combo(id, &x, itens, n)) return false;
+        *v = x;
+        return true;
+    }
+
+    const bool open = ImGui::BeginCombo(id, itens[x], ImGuiComboFlags_HeightLarge);
+    const bool hov = ImGui::IsItemHovered(), foc = ImGui::IsItemFocused();
+    int next = x;
+    if (open)
+    {
+        for (int i = 0; i < n; i++)
+        {
+            if (ImGui::Selectable(itens[i], i == x)) next = i;
+            if (i == x) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    else
+    {
+        if (foc && (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft))) next--;
+        if (foc && (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight))) next++;
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (hov && wheel != 0 && ImGui::IsKeyDown(ImGuiMod_Shift)) next += wheel > 0 ? -1 : 1;
+    }
+    if (next < 0 || next >= n || next == x) return false;
+    *v = next;
+    ui_som(1);
+    return true;
+}
+
+// Heading of a group of options, hidden while searching.
 static void grupo(const char* titulo)
 {
     if (g_buscando) return;
     if (g_simples) { ImGui::SeparatorText(titulo); return; }
-    ImGui::Dummy(ImVec2(0, 16 * g_s));
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float w = ImGui::GetContentRegionAvail().x;
-    ImFont* f = g_ui_semi ? g_ui_semi : ImGui::GetFont();
-    const float fs = 12.0f * g_s;
-    d->AddRectFilled(ImVec2(p.x, p.y + fs * 0.5f - 1 * g_s), ImVec2(p.x + 8 * g_s, p.y + fs * 0.5f + 1 * g_s), cor(ACENTO_VIVO));
-    const float tw = espacado(d, f, fs, ImVec2(p.x + 16 * g_s, p.y - 1 * g_s), cor(APAGADO), titulo, 2.2f * g_s);
-    d->AddRectFilled(ImVec2(p.x + tw + 30 * g_s, p.y + fs * 0.5f), ImVec2(p.x + w, p.y + fs * 0.5f + 1), cor(ImVec4(1, 1, 1, 0.07f)));
-    ImGui::Dummy(ImVec2(w, fs + 8 * g_s));
+    ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Separator, F1_BORDA);
+    ImGui::SeparatorText(titulo);
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar();
 }
 
 // rows: label on the left, control on the right; the hovered (or focused) row lights up and shows its help
@@ -583,16 +649,16 @@ static bool linha(const char* rotulo, const char* ajuda)
         return true;
     }
     if (g_buscando) g_busca_hits++;
-    const float pad = 5 * g_s;
+    const float pad = 2.5f * g_s;
     ImGui::TableNextRow(0, ImGui::GetFrameHeight() + 2 * pad);
     ImGui::TableSetColumnIndex(0);
     g_row_y0 = ImGui::GetCursorScreenPos().y;
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad);
-    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 16 * g_s);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 6 * g_s);
     ImGui::AlignTextToFramePadding();
     if (g_buscando && g_busca_cat_nome)
     {   // which category the match lives in
-        ImGui::PushStyleColor(ImGuiCol_Text, ACENTO_VIVO);
+        ImGui::PushStyleColor(ImGuiCol_Text, F1_AZUL);
         ImGui::TextUnformatted(g_busca_cat_nome);
         ImGui::PopStyleColor();
         ImGui::SameLine(0, 8 * g_s);
@@ -628,13 +694,12 @@ static void fim_linha(void)
     if (t > 0.01f)
     {   // a flat band behind the row and a red edge at its left
         ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImVec4(1, 1, 1, (foc ? 0.055f : 0.040f) * t)));
-        d->AddRectFilled(ImVec2(wp.x + 2 * g_s, g_row_y0 + 4 * g_s), ImVec2(wp.x + 4.5f * g_s, y1 - 4 * g_s), cor(ACENTO_VIVO, t));
+        d->AddRectFilled(ImVec2(wp.x + 2 * g_s, g_row_y0 + 4 * g_s), ImVec2(wp.x + 4.5f * g_s, y1 - 4 * g_s), cor(F1_AZUL, t));
     }
     if (hov || foc) { if (g_row_help && (hov || !g_ajuda)) { g_ajuda = g_row_help; g_ajuda_titulo = g_row_label; } }
-    d->AddRectFilled(ImVec2(wp.x + 16 * g_s, y1 - 1), ImVec2(wp.x + ww - 16 * g_s, y1), cor(ImVec4(1, 1, 1, 0.035f)));
 }
 
-// slider: a hairline track filled in red up to the value, a square knob, the value in a box at the right end.
+// Slider with a blue track, square thumb and value box.
 // Drag or click anywhere on the track; the mouse wheel and, with the row focused, the arrow keys step it.
 static bool deslizante(const char* id, float* v, float a, float b, bool inteiro, const char* fmt)
 {
@@ -647,7 +712,7 @@ static bool deslizante(const char* id, float* v, float a, float b, bool inteiro,
     }
     const float fh = ImGui::GetFrameHeight(), w = ImGui::CalcItemWidth();
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(id, ImVec2(w, fh));
+    ImGui::InvisibleButton(id, ImVec2(w, fh), ImGuiButtonFlags_EnableNav);
     const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive(), foc = ImGui::IsItemFocused();
     char txt[48];
     if (inteiro) snprintf(txt, sizeof txt, fmt, (int)lroundf(*v)); else snprintf(txt, sizeof txt, fmt, *v);
@@ -670,9 +735,9 @@ static bool deslizante(const char* id, float* v, float a, float b, bool inteiro,
     ImDrawList* d = ImGui::GetWindowDrawList();
     const float f = b > a ? (*v - a) / (b - a) : 0, kx = tx0 + (tx1 - tx0) * f;
     const float t = anima(ImGui::GetItemID(), act ? 1.0f : hov || foc ? 0.6f : 0.0f, 18.0f);
-    const float th = 2 * g_s;
+    const float th = 4 * g_s;
     d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(tx1, my + th * 0.5f), cor(ImVec4(1, 1, 1, 0.13f)));
-    d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(kx, my + th * 0.5f), cor(mistura(ACENTO, ACENTO_VIVO, t)));
+    d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(kx, my + th * 0.5f), cor(mistura(F1_AZUL, TEXTO, t * 0.22f)));
     for (int i = 0; i <= 4; i++)
     {   // quarter marks
         const float x = tx0 + (tx1 - tx0) * i / 4.0f;
@@ -740,13 +805,13 @@ static void l_teclas(const char* acao, const char* k1, const char* k2 = NULL, co
 
 // ---- categories ----
 static const char* const g_autor_port = "haaisexyz";
-enum { CAT_GAMEPLAY, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_CREDITS, CAT_DEV, CAT_N };
-static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Graphics", "Display", "Audio", "Controls", "Credits", "Dev" };
-static const char* const g_cat_maius[CAT_N] = { "GAMEPLAY", "GRAPHICS", "DISPLAY", "AUDIO", "CONTROLS", "CREDITS", "DEV" };
-// the Dev tab exists only with dev_cheats=1 in rda.ini (dev_api.h); the other tabs keep their numbers
+enum { CAT_GAMEPLAY, CAT_INTERFACE, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_CREDITS, CAT_DEV, CAT_N };
+static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Interface", "Graphics", "Display", "Audio", "Controls", "Credits", "Dev" };
+// Dev appears only with dev_cheats=1 in rda.ini.
 static int cat_n(void) { return dev_ativo() ? CAT_N : CAT_N - 1; }
 static const char* const g_cat_desc[CAT_N] = {
     "Camera, aiming, crosshair and optional assists.",
+    "Change the F1 font or window size. Drag the header to move the window.",
     "Rendering resolution, anti-aliasing, image scaling, color and performance.",
     "Window mode, aspect ratio, frame pacing and system information.",
     "Sound levels and interface sounds.",
@@ -761,6 +826,54 @@ static void categoria(MenuCfg* c, int cat)
     char buf[96];
     switch (cat)
     {
+    case CAT_INTERFACE:
+        grupo("SHORTCUT");
+        if (tabela("##f1_shortcut"))
+        {
+            char padrao[96];
+            snprintf(padrao, sizeof padrao, "Launcher default (%s)", g_f1_nome_launcher);
+            const char* opcoes[IM_ARRAYSIZE(F1_ATALHOS) + 1] = { padrao };
+            memcpy(opcoes + 1, F1_ATALHOS, sizeof F1_ATALHOS);
+            int escolha_atalho = g_f1.atalho + 1;
+            if (l_escolha("Open settings", "Choose the function key or letter that opens and closes advanced settings.",
+                          &escolha_atalho, opcoes, IM_ARRAYSIZE(opcoes)))
+            {
+                g_f1.atalho = escolha_atalho - 1;
+                g_f1_pendente = true;
+            }
+            ImGui::EndTable();
+        }
+        if (g_simples) break;
+        grupo("F1 APPEARANCE");
+        if (tabela("##f1_appearance"))
+        {
+            if (l_escolha("Interface scale", "Auto uses the display DPI and makes the entire F1 interface larger at 1440p and 4K.",
+                          &g_f1.escala, F1_ESCALAS, IM_ARRAYSIZE(F1_ESCALAS))) g_f1_pendente = true;
+            if (l_escolha("Font size", "Change the size of the text in the F1 window.", &g_f1.fonte,
+                          F1_FONTES, IM_ARRAYSIZE(F1_FONTES))) g_f1_pendente = true;
+            if (l_escolha("Window width", "Make the F1 window wider or narrower within the game screen.", &g_f1.largura,
+                          F1_TAMANHOS, IM_ARRAYSIZE(F1_TAMANHOS))) g_f1_pendente = true;
+            if (l_escolha("Window height", "Change how many settings fit before you have to scroll.", &g_f1.altura,
+                          F1_TAMANHOS, IM_ARRAYSIZE(F1_TAMANHOS))) g_f1_pendente = true;
+            ImGui::EndTable();
+        }
+        grupo("WINDOW POSITION");
+        if (tabela("##f1_position"))
+        {
+            if (l_botao("Window position", "Drag the header to move the F1 window anywhere on the screen.", "Center window"))
+            {
+                g_f1.x = g_f1.y = 500;
+                g_f1_pendente = true;
+            }
+            if (l_botao("Interface defaults", "Restore the launcher shortcut, automatic scaling, the default size and the centered position.", "Restore defaults"))
+            {
+                g_f1 = F1Layout{};
+                g_f1_pendente = true;
+            }
+            ImGui::EndTable();
+        }
+        nota("Drag the header to move this window.");
+        break;
     case CAT_GAMEPLAY:
     {
         grupo("CAMERA");
@@ -966,7 +1079,7 @@ static void categoria(MenuCfg* c, int cat)
             l_teclas("Interact", "Space", "E");
             l_teclas("Inventory / Map", "Tab", "M");
             l_teclas("Pause", "Esc");
-            l_teclas("Settings", "F1");
+            l_teclas("Settings", f1_nome_tecla());
             l_teclas("Release the mouse", "F10");
             l_teclas("Fullscreen", "F11", "Alt+Enter");
             ImGui::EndTable();
@@ -1002,7 +1115,7 @@ static bool prompt(ImDrawList* d, ImVec2 p, const char* key, const char* acao, f
     d->AddRect(a, ImVec2(a.x + kw, b.y), cor(hov ? TEXTO : ImVec4(1, 1, 1, 0.22f), hov ? 0.7f : 1.0f));
     const float kt = f->CalcTextSizeA(ks, FLT_MAX, 0, key).x;
     d->AddText(f, ks, ImVec2(a.x + (kw - kt) * 0.5f, a.y + (h - ks) * 0.5f - 1), cor(TEXTO), key);
-    d->AddText(ImGui::GetFont(), as, ImVec2(a.x + kw + 9 * g_s, a.y + (h - as) * 0.5f - 1), cor(hov ? TEXTO : APAGADO), acao);
+    d->AddText(ImGui::GetFont(), as, ImVec2(a.x + kw + 9 * g_s, a.y + (h - as) * 0.5f - 1), cor(hov ? TEXTO : F1_SECUNDARIO), acao);
     if (largura) *largura = b.x - a.x;
     return hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 }
@@ -1166,18 +1279,32 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
         }
         if (est == 17)
         {   // PRESS START: a slow breath, a red hairline under it
-            const float fs = 15.5f * s, esp = 4.2f * s;
+            const float fs = 17.0f * s, esp = 4.2f * s;
             const char* txt = "PRESS START";
             const float w = largura_espacado(f, fs, txt, esp);
-            const float pulso = 0.55f + 0.45f * (0.5f + 0.5f * sinf(t * 2.4f));
-            const ImVec2 c = P(320, 368);
-            titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(TEXTO, a * pulso), txt, esp, 0.55f * a * pulso);
-            const float lw = w * 0.36f;
-            d->AddRectFilled(ImVec2(c.x - lw * 0.5f, c.y + fs * 0.78f), ImVec2(c.x + lw * 0.5f, c.y + fs * 0.78f + fmaxf(1.0f, 1.2f * s)), cor(ACENTO_VIVO, a * pulso));
+            const ImVec2 c = P(320, 366);
+            const float foco = anima(ImGui::GetID("title_options"), g_titulo_pronto && g_titulo_options_mouse ? 1.0f : 0.0f, 16.0f);
+            const float pulso = 0.76f + 0.24f * (0.5f + 0.5f * sinf(t * 2.4f));
+            const float destaque = pulso * (1.0f - 0.22f * foco);
+            titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(TEXTO, a * destaque),
+                         txt, esp, 0.75f * a * destaque);
+
+            const ImVec2 op = P(320, TITULO_OPTIONS_Y);
+            const float os = 13.0f * s, oe = 3.2f * s;
+            const float ow = largura_espacado(f, os, "OPTIONS", oe);
+            titulo_texto(d, f, os, ImVec2(op.x - ow * 0.5f, op.y - os * 0.54f),
+                         cor(mistura(ImVec4(0.77f, 0.76f, 0.73f, 1), TEXTO, foco), a),
+                         "OPTIONS", oe, 0.72f * a);
+
+            const float mx = c.x + (op.x - c.x) * foco;
+            const float my = c.y + fs * 0.76f + (op.y + os * 0.76f - c.y - fs * 0.76f) * foco;
+            const float linha = (0.34f * w + (ow * 0.70f - 0.34f * w) * foco) * 0.5f;
+            d->AddLine(ImVec2(mx - linha, my), ImVec2(mx + linha, my),
+                       cor(ACENTO_VIVO, a * (0.73f + 0.27f * foco)), fmaxf(1.0f, 1.15f * s));
         }
         else if (est == 20)
         {   // LOAD GAME / NEW GAME / OPTION, one under the other
-            static const char* nomes[3] = { "LOAD GAME", "NEW GAME", "OPTION" };
+            static const char* nomes[3] = { "LOAD GAME", "NEW GAME", "OPTIONS" };
             const float fs = 14.5f * s, esp = 3.4f * s;
             for (int i = 0; i < 3; i++)
             {
@@ -1393,7 +1520,8 @@ static const char* opt_nome(int id)
     case 0: return "AIM ADJUSTMENT"; case 1: return "GUNCON 2 BUTTONS"; case 2: return "CONTROLLER SETTINGS";
     case 4: return "MONITOR TUNING"; case 5: return "SCREEN ADJUSTMENT"; case 8: return "SOUND"; case 6: return "VIBRATION";
     case 9: return "MOVIE CAPTIONS"; case OPT_VOL_ID: return "MASTER VOLUME"; case OPT_VOL_ID + 1: return "MUSIC";
-    case OPT_VOL_ID + 2: return "SOUND EFFECTS"; case 12: return "RESTART"; case 13: return "EXIT"; default: return "OPTION";
+    case OPT_VOL_ID + 2: return "SOUND EFFECTS"; case OPT_KEYBINDS_ID: return "KEYBINDS";
+    case 12: return "RESTART"; case 13: return "EXIT"; default: return "OPTIONS";
     }
 }
 static void opt_seta(ImDrawList* d, ImVec2 c, float r, int dir, ImU32 col)
@@ -1485,7 +1613,7 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         const float fs = 15.0f * s, esp = 4.0f * s;
         const ImVec2 p = P(CARGA_X0, 44);
         d->AddRectFilled(ImVec2(p.x, p.y - fs * 0.45f), ImVec2(p.x + 3 * s, p.y + fs * 0.45f), cor(ACENTO_VIVO, a));
-        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "OPTION", esp, 0.5f * a);
+        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "OPTIONS", esp, 0.5f * a);
         d->AddRectFilled(P(CARGA_X0, 64), P(CARGA_X1, 64.0f + fmaxf(1.0f, 1.0f / s)), cor(ImVec4(1, 1, 1, 0.12f), a));
     }
     const float fs = 11.5f * s, esp = 2.8f * s;
@@ -1528,7 +1656,8 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
     {   // footer
         const float hs = 9.5f * s, he = 2.6f * s;
         const char* t = g_opt_tela == 6 ? "LEFT CLICK  CONFIRM     WHEEL  YES / NO     RIGHT CLICK  CANCEL"
-                                         : "LEFT CLICK  SELECT     ARROWS  CHANGE     WHEEL  MOVE     RIGHT CLICK  BACK";
+                        : g_titulo_estado == 26 ? "ENTER  SELECT     ARROWS  CHANGE     TAB  KEYBINDS     ESC  BACK"
+                        : "LEFT CLICK  SELECT     ARROWS  CHANGE     WHEEL  MOVE     RIGHT CLICK  BACK";
         const float w = largura_espacado(f, hs, t, he);
         const ImVec2 c = P(320, 448);
         titulo_texto(d, f, hs, ImVec2(c.x - w * 0.5f, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);
@@ -1566,6 +1695,277 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
+static int g_bind_captura = -1;
+static int g_bind_foco;
+static bool g_bind_rolar;
+static const char* g_bind_erro;
+
+extern "C" void imgui_keybinds_reinicia()
+{
+    g_bind_captura = -1;
+    g_bind_erro = nullptr;
+}
+
+extern "C" int imgui_keybinds_tecla(unsigned tecla)
+{
+#ifndef MENU_TESTE
+    if (g_bind_captura < 0)
+    {
+        if (tecla == VK_UP || tecla == VK_DOWN)
+        {
+            g_bind_foco = (g_bind_foco + PC_N + (tecla == VK_UP ? -1 : 1)) % PC_N;
+            g_bind_rolar = true;
+        }
+        else if (tecla == VK_RETURN) g_bind_captura = g_bind_foco;
+        else if (tecla == VK_DELETE) pc_bind_muda(g_bind_foco, 0);
+        else return 0;
+        return 1;
+    }
+    if (tecla == VK_ESCAPE) imgui_keybinds_reinicia();
+    else
+    {
+        const int resultado = pc_bind_muda(g_bind_captura, tecla);
+        if (resultado > 0) imgui_keybinds_reinicia();
+        else g_bind_erro = resultado < 0 ? "That key is already assigned. Choose another key."
+                                       : "That key is reserved. Choose another key.";
+    }
+    return 1;
+#else
+    (void)tecla;
+    return 0;
+#endif
+}
+
+static void nome_da_tecla(unsigned vk, char* buf, int tamanho)
+{
+    if (!vk) { snprintf(buf, tamanho, "Unbound"); return; }
+#ifndef MENU_TESTE
+    wchar_t nome[48];
+    const unsigned scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    const LONG info = (LONG)((scan & 0xff) << 16 | (scan & 0xff00 ? 1u << 24 : 0));
+    if (scan && GetKeyNameTextW(info, nome, IM_ARRAYSIZE(nome)) &&
+        WideCharToMultiByte(CP_UTF8, 0, nome, -1, buf, tamanho, NULL, NULL)) return;
+#endif
+    snprintf(buf, tamanho, "Key %u", vk);
+}
+
+extern "C" int imgui_keybinds_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long long lp)
+{
+#ifndef MENU_TESTE
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
+        msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP)
+    {
+        // Click messages carry the position even when Windows has not sent a move.
+        ImGui::GetIO().AddMousePosEvent((float)(short)LOWORD(lp), (float)(short)HIWORD(lp));
+    }
+#endif
+    return imgui_wndproc(hwnd, msg, wp, lp);
+}
+
+extern "C" void imgui_keybinds(int w, int h)
+{
+    if (!g_ok || w < 320 || h < 240) return;
+
+    ImGuiIO& io = ImGui::GetIO();
+    const ImGuiConfigFlags config_flags = io.ConfigFlags;
+    io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    ImGui_ImplOpenGL2_NewFrame();
+#ifndef MENU_TESTE
+    ImGui_ImplWin32_NewFrame();
+#else
+    io.DisplaySize = ImVec2((float)w, (float)h);
+    io.DeltaTime = 1.0f / 60;
+#endif
+    const float largura = io.DisplaySize.x;
+    const float altura = io.DisplaySize.y;
+    if (largura <= 0 || altura <= 0)
+    {
+        io.ConfigFlags = config_flags;
+        return;
+    }
+    // Match Win32 client coordinates even when the presenter uses a different framebuffer size.
+    const ImVec2 escala_anterior = io.DisplayFramebufferScale;
+    io.DisplayFramebufferScale = ImVec2(w / largura, h / altura);
+    ImGui::NewFrame();
+
+    const float s = fminf(2.4f, fmaxf(0.65f, fminf(largura / 1050.0f, altura / 720.0f)));
+    const float margem = fminf(60 * s, largura * 0.065f);
+    const float painel_w = fminf(806 * s, largura - 2 * margem);
+    const float painel_x = (largura - painel_w) * 0.5f;
+    const float painel_y = 101 * s;
+    const float rodape_y = altura - 62 * s;
+    bool aberto = true;
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    auto* fonte = g_hud_font ? g_hud_font : g_ui_semi ? g_ui_semi : ImGui::GetFont();
+    ImGui::PushFont(fonte, 18.5f * s / ImGui::GetStyle().FontScaleDpi);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12 * s, 4 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(15 * s, 3.5f * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.22f, 0.23f, 0.24f, 1));
+    ImGui::PushStyleColor(ImGuiCol_TableBorderLight, ImVec4(0.15f, 0.16f, 0.17f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.11f, 0.12f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.32f, 0.12f, 0.12f, 1));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ACENTO);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.24f, 0.13f, 0.13f, 1));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.31f, 0.14f, 0.14f, 1));
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                       ImGuiWindowFlags_NoScrollWithMouse;
+    if (ImGui::Begin("##OptionsKeybinds", nullptr, flags))
+    {
+        ImDrawList* d = ImGui::GetWindowDrawList();
+        const ImU32 linha = IM_COL32(255, 255, 255, 25);
+        d->AddRectFilledMultiColor(ImVec2(0, 0), io.DisplaySize,
+                                  IM_COL32(20, 22, 24, 255), IM_COL32(20, 22, 24, 255),
+                                  IM_COL32(8, 9, 10, 255), IM_COL32(8, 9, 10, 255));
+        d->AddRectFilled(ImVec2(margem, 42 * s), ImVec2(margem + 3 * s, 62 * s), cor(ACENTO_VIVO));
+        espacado(d, fonte, 23 * s, ImVec2(margem + 15 * s, 37 * s),
+                 cor(TEXTO), "KEYBINDS", 4.5f * s);
+        d->AddLine(ImVec2(margem, 76 * s), ImVec2(largura - margem, 76 * s), linha);
+
+        d->AddRectFilled(ImVec2(painel_x, painel_y), ImVec2(painel_x + painel_w, rodape_y - 14 * s),
+                         IM_COL32(17, 18, 20, 255));
+        d->AddRect(ImVec2(painel_x, painel_y), ImVec2(painel_x + painel_w, rodape_y - 14 * s), linha);
+        ImGui::SetCursorScreenPos(ImVec2(painel_x + 1, painel_y + 1));
+        if (ImGui::BeginChild("##bindings", ImVec2(painel_w - 2, rodape_y - painel_y - 15 * s)))
+        {
+            static const char* const acoes[PC_N] = {
+                "Move forward", "Move backward", "Move left", "Move right", "Aim", "Fire",
+                "Reload", "Interact / confirm", "Quick turn", "Run", "Map", "Inventory / pause"
+            };
+            const auto tabela = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH |
+                                ImGuiTableFlags_PadOuterX;
+            if (ImGui::BeginTable("##actions", 3, tabela))
+            {
+                ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 0.60f);
+                ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 0.26f);
+                ImGui::TableSetupColumn("Clear", ImGuiTableColumnFlags_WidthStretch, 0.14f);
+                ImGui::TableNextRow(ImGuiTableRowFlags_Headers, 28 * s);
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(26, 28, 30, 255));
+                ImGui::TableNextColumn();
+                {
+                    const ImVec2 p = ImGui::GetCursorScreenPos();
+                    espacado(ImGui::GetWindowDrawList(), fonte, 13 * s, ImVec2(p.x, p.y + 5 * s),
+                             cor(F1_SECUNDARIO), "ACTION", 1.9f * s);
+                    ImGui::Dummy(ImVec2(0, 18 * s));
+                }
+                ImGui::TableNextColumn();
+                {
+                    const ImVec2 p = ImGui::GetCursorScreenPos();
+                    const float tw = largura_espacado(fonte, 13 * s, "BINDING", 1.9f * s);
+                    const float dx = (ImGui::GetContentRegionAvail().x - tw) * 0.5f;
+                    espacado(ImGui::GetWindowDrawList(), fonte, 13 * s, ImVec2(p.x + dx, p.y + 5 * s),
+                             cor(F1_SECUNDARIO), "BINDING", 1.9f * s);
+                    ImGui::Dummy(ImVec2(0, 18 * s));
+                }
+                unsigned por_botao[PC_MOUSE_BUTTONS];
+                pc_bind_mouse(por_botao);
+                for (int a = 0; a < PC_N; ++a)
+                {
+                    ImGui::PushID(a);
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    if (g_bind_foco == a)
+                    {
+                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(36, 29, 29, 255));
+                        const ImVec2 r = ImGui::GetCursorScreenPos();
+                        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(r.x - 8 * s, r.y),
+                            ImVec2(r.x - 5 * s, r.y + ImGui::GetFrameHeight()), cor(ACENTO_VIVO));
+                    }
+                    ImGui::AlignTextToFramePadding();
+                    bool captura = ImGui::Selectable(acoes[a], false, 0, ImVec2(0, ImGui::GetFrameHeight()));
+                    ImGui::TableNextColumn();
+                    const int vk = pc_bind_le(a);
+                    static const char* const botoes[PC_MOUSE_BUTTONS] = {
+                        "MOUSE1", "MOUSE2", "MOUSE3", "MOUSE4/5"
+                    };
+                    char tecla[160] = {};
+                    if (vk) nome_da_tecla(vk, tecla, sizeof tecla);
+                    for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
+                    {
+                        if (!(por_botao[i] & (1u << a))) continue;
+                        const size_t usado = strlen(tecla);
+                        snprintf(tecla + usado, sizeof tecla - usado, "%s%s", usado ? " / " : "", botoes[i]);
+                    }
+                    if (!tecla[0]) nome_da_tecla(0, tecla, sizeof tecla);
+                    if (g_bind_captura == a) ImGui::PushStyleColor(ImGuiCol_Border, ACENTO_VIVO);
+                    captura |= ImGui::Button(g_bind_captura == a ? "Press a key..." : tecla, ImVec2(-FLT_MIN, 0));
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                        ImGui::SetTooltip("Assign a keyboard shortcut");
+                    if (g_bind_captura == a) ImGui::PopStyleColor();
+                    if (captura)
+                    {
+                        g_bind_foco = g_bind_captura = a;
+                        g_bind_erro = nullptr;
+                        ui_som(1);
+                    }
+                    if (g_bind_rolar && g_bind_foco == a)
+                    {
+                        ImGui::SetScrollHereY();
+                        g_bind_rolar = false;
+                    }
+                    ImGui::TableNextColumn();
+                    ImGui::BeginDisabled(!vk && g_bind_captura != a);
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                    ImGui::PushStyleColor(ImGuiCol_Text, F1_SECUNDARIO);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
+                    const bool limpar = ImGui::Button("Clear", ImVec2(-FLT_MIN, 0));
+                    ImGui::PopStyleVar();
+                    ImGui::PopStyleColor(2);
+                    if (limpar)
+                    {
+                        pc_bind_muda(a, 0);
+                        g_bind_foco = a;
+                        imgui_keybinds_reinicia();
+                        ui_som(2);
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+        }
+        ImGui::EndChild();
+
+        ImGui::SetCursorScreenPos(ImVec2(painel_x, rodape_y));
+        if (ImGui::Button("Restore defaults"))
+        {
+            pc_bind_restaura();
+            imgui_keybinds_reinicia();
+            ui_som(1);
+        }
+        const float voltar_w = ImGui::CalcTextSize("Back to Options").x + 24 * s;
+        ImGui::SetCursorScreenPos(ImVec2(painel_x + painel_w - voltar_w, rodape_y));
+        if (ImGui::Button("Back to Options", ImVec2(voltar_w, 0))) aberto = false;
+
+        const char* status = g_bind_erro ? g_bind_erro : g_bind_captura >= 0 ?
+            "Press the new key. Esc cancels." : "Select an action to assign a keyboard shortcut.";
+        const float fs = 14 * s;
+        const float tw = fonte->CalcTextSizeA(fs, FLT_MAX, 0, status).x;
+        d->AddText(fonte, fs, ImVec2((largura - tw) * 0.5f, rodape_y + 35 * s),
+                   cor(g_bind_erro ? ACENTO_VIVO : F1_SECUNDARIO), status);
+
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+        {
+            if (g_bind_captura >= 0) imgui_keybinds_reinicia();
+            else aberto = false;
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(7);
+    ImGui::PopStyleVar(5);
+    ImGui::PopFont();
+    ImGui::Render();
+    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+    io.DisplayFramebufferScale = escala_anterior;
+    io.ConfigFlags = config_flags;
+    if (!aberto) menu_keybinds_fecha();
+}
+
 // ---- the inventory's ITEM page: headings, Menu Select, the cursor (icons, counts and text are the game's) ----
 volatile int g_inv_mouse = -1;
 extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
@@ -1993,6 +2393,147 @@ static void desenha_simples(MenuCfg* c)
 // one), the options in the middle, a description of the option under the pointer at the right, key prompts and
 // Quit game along the bottom. Click a category or use Q / E, PageUp / PageDown, LB / RB; the arrow keys and the
 // d-pad move through and change the options; Ctrl+F searches; Esc or the right mouse button goes back.
+static void icone_secao(ImDrawList* d, int secao, ImVec2 centro, float s, ImU32 cor_icone)
+{
+    constexpr float pi = 3.14159265358979323846f;
+    auto p = [&](float x, float y) { return ImVec2(centro.x + x * s, centro.y + y * s); };
+    auto linha = [&](float x0, float y0, float x1, float y1) {
+        d->AddLine(p(x0, y0), p(x1, y1), cor_icone, 1.5f * s);
+    };
+    auto caixa = [&](float x0, float y0, float x1, float y1) {
+        d->AddRect(p(x0, y0), p(x1, y1), cor_icone, 0, 0, 1.5f * s);
+    };
+    auto circulo = [&](float x, float y, float r) {
+        d->AddCircle(p(x, y), r * s, cor_icone, 24, 1.5f * s);
+    };
+    switch (secao)
+    {
+    case CAT_INTERFACE:
+        for (int i = 0; i < 3; ++i)
+        {
+            const float y = -7.0f + i * 7;
+            const float x = i == 1 ? 4.0f : -4.0f;
+            linha(-10, y, 10, y);
+            d->AddCircleFilled(p(x, y), 2.3f * s, cor_icone);
+        }
+        break;
+    case CAT_GAMEPLAY:
+        circulo(0, 0, 8);
+        linha(-11, 0, -4, 0);
+        linha(4, 0, 11, 0);
+        linha(0, -11, 0, -4);
+        linha(0, 4, 0, 11);
+        break;
+    case CAT_GRAPHICS:
+        circulo(0, 0, 5);
+        for (int i = 0; i < 8; ++i)
+        {
+            const float x = cosf(i * pi / 4), y = sinf(i * pi / 4);
+            linha(x * 8, y * 8, x * 11, y * 11);
+        }
+        break;
+    case CAT_DISPLAY:
+        caixa(-10, -8, 10, 5);
+        linha(0, 5, 0, 9);
+        linha(-5, 9, 5, 9);
+        break;
+    case CAT_AUDIO:
+        linha(-9, -3, -5, -3);
+        linha(-9, -3, -9, 3);
+        linha(-9, 3, -5, 3);
+        linha(-5, -3, 1, -8);
+        linha(-5, 3, 1, 8);
+        linha(1, -8, 1, 8);
+        d->PathArcTo(p(0, 0), 7 * s, -0.8f, 0.8f, 12);
+        d->PathStroke(cor_icone, 0, 1.5f * s);
+        d->PathArcTo(p(0, 0), 11 * s, -0.8f, 0.8f, 12);
+        d->PathStroke(cor_icone, 0, 1.5f * s);
+        break;
+    case CAT_CONTROLS:
+        caixa(-11, -6, 11, 6);
+        linha(-8, 0, -2, 0);
+        linha(-5, -3, -5, 3);
+        d->AddCircleFilled(p(4, 2), 1.2f * s, cor_icone);
+        d->AddCircleFilled(p(7, -2), 1.2f * s, cor_icone);
+        break;
+    case CAT_CREDITS:
+        circulo(0, -5, 4);
+        d->PathArcTo(p(0, 8), 8 * s, pi, 2 * pi, 16);
+        d->PathStroke(cor_icone, 0, 1.5f * s);
+        linha(-8, 8, 8, 8);
+        break;
+    case CAT_DEV:
+        caixa(-11, -8, 11, 8);
+        linha(-7, -3, -3, 0);
+        linha(-3, 0, -7, 3);
+        linha(0, 3, 6, 3);
+        break;
+    }
+}
+
+static void painel_f1(ImDrawList* d, ImVec2 a, ImVec2 b, const char* titulo, float s)
+{
+    d->AddRectFilled(a, b, cor(F1_PAINEL));
+    d->AddRect(a, b, cor(F1_BORDA));
+    ImFont* font = g_ui_semi ? g_ui_semi : ImGui::GetFont();
+    const float fs = 15 * s;
+    const float tw = font->CalcTextSizeA(fs, FLT_MAX, 0, titulo).x;
+    d->AddRectFilled(ImVec2(a.x + 9 * s, a.y - 3 * s), ImVec2(a.x + 21 * s + tw, a.y + 5 * s), cor(F1_FUNDO));
+    d->AddText(font, fs, ImVec2(a.x + 15 * s, a.y - fs * 0.5f), cor(TEXTO), titulo);
+}
+
+extern "C" void imgui_f1_overlay(int w, int h, int menu_aberto)
+{
+    if (!g_ok) return;
+    if (!menu_aberto)
+    {
+        g_f1_puxador.habilitado = g_f1_puxador.movendo = false;
+        f1_salva_layout();
+    }
+
+    using Clock = std::chrono::steady_clock;
+    static bool concluido;
+    if (menu_aberto) concluido = true;
+    if (concluido || w < 320 || h < 240) return;
+
+    static const auto inicio = Clock::now();
+    const float tempo = std::chrono::duration<float>(Clock::now() - inicio).count();
+    constexpr float entrada = 1.0f, saida = 2.0f, fim = 6.7f;
+    if (tempo >= fim) { concluido = true; return; }
+    auto fade = [](float x) {
+        const float t = fminf(1, fmaxf(0, x));
+        return t * t * (3 - 2 * t);
+    };
+    const float alpha = fade(tempo / entrada) * fade((fim - tempo) / saida);
+
+#ifndef MENU_TESTE
+    glViewport(0, 0, w, h);
+#endif
+    ImGui_ImplOpenGL2_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)w, (float)h);
+    io.DisplayFramebufferScale = ImVec2(1, 1);
+    io.DeltaTime = 1.0f / 60;
+    ImGui::NewFrame();
+    ImDrawList* d = ImGui::GetForegroundDrawList();
+    ImFont* font = g_ui_semi ? g_ui_semi : ImGui::GetFont();
+    char mensagem[80];
+    snprintf(mensagem, sizeof mensagem, "PRESS %s TO OPEN ADVANCED SETTINGS", f1_nome_tecla());
+    const float largura_base = font->CalcTextSizeA(24, FLT_MAX, 0, mensagem).x + 78;
+    const float s = fminf(w / largura_base, fminf(2.1f, fmaxf(g_menu_scale, h / 1020.0f)));
+    const float fs = 24 * s;
+    const ImVec2 texto = font->CalcTextSizeA(fs, FLT_MAX, 0, mensagem);
+    const float cx = w * 0.5f, y = 18 * s, padx = 27 * s, pady = 14 * s;
+    const ImVec2 a(cx - texto.x * 0.5f - padx, y);
+    const ImVec2 b(cx + texto.x * 0.5f + padx, y + texto.y + 2 * pady);
+    d->AddRectFilled(a, b, cor(F1_PAINEL, alpha * 0.97f), 4 * s);
+    d->AddRect(a, b, cor(F1_BORDA, alpha), 4 * s);
+    d->AddRectFilled(ImVec2(a.x + 8 * s, a.y + 1), ImVec2(b.x - 8 * s, a.y + 2.5f * s), cor(F1_AZUL, alpha));
+    d->AddText(font, fs, ImVec2(cx - texto.x * 0.5f, y + pady), cor(TEXTO, alpha), mensagem);
+    ImGui::Render();
+    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+}
+
 extern "C" void imgui_desenha(MenuCfg* c)
 {
     if (!g_ok) return;
@@ -2019,7 +2560,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
     { static int ciclo = -1; if (ciclo < 0) ciclo = getenv("RDA_MENU_CICLO") != NULL; if (ciclo) g_secao = (ImGui::GetFrameCount() / 40) % cat_n(); }   // test: every category in turn
     {   static int busca_teste = -1;   // test: RDA_MENU_BUSCA=text fills the search box
         if (busca_teste < 0) { const char* e = getenv("RDA_MENU_BUSCA"); busca_teste = e != NULL; if (e) snprintf(g_busca, sizeof g_busca, "%s", e); } }
-    if (g_secao >= cat_n()) g_secao = 0;
+    if (g_secao < 0 || g_secao >= cat_n()) g_secao = 0;
     // open animation
     static double ultimo = -10, aberto_em;
     const double agora = ImGui::GetTime();
@@ -2040,18 +2581,25 @@ extern "C" void imgui_desenha(MenuCfg* c)
         bg->AddRectFilledMultiColor(ImVec2(D.x * 0.75f, 0), D, IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, (int)(80 * alfa)), IM_COL32(0, 0, 0, (int)(80 * alfa)), IM_COL32(0, 0, 0, 0));
     }
     if (D.x < 320 || D.y < 240) { ImGui::EndFrame(); return; }
-    // the panel (scaled down on small screens, up to 1.0 of the DPI scale on large ones)
-    float s = g_s;
-    if (D.x < 1100 * s) s = fmaxf(0.62f, D.x / 1100.0f);
-    if (D.y < 660 * s) s = fmaxf(0.62f, fminf(s, D.y / 660.0f));
-    if (D.y >= 1400 && g_menu_scale < 1.3f) s = fmaxf(s, fminf(1.6f, D.y / 1080.0f));   // 1440p/4K at 100% DPI: keep the text readable
+    float s = g_menu_scale * F1_ESCALA_FATOR[g_f1.escala];
+    if (g_f1.escala == 0 && D.y >= 1360) s = fmaxf(s, fminf(2.1f, D.y / 1020.0f));
+    s = fmaxf(0.62f, fminf(s, fminf(D.x / 750.0f, D.y / 560.0f)));
     g_s = s;
-    const float PW = fminf(1320 * s, D.x - 48 * s), PH = fminf(800 * s, D.y - 48 * s);
-    const float slide = (1 - alfa) * 12 * s;
-    const ImVec2 P0((D.x - PW) * 0.5f, (D.y - PH) * 0.5f + slide), P1(P0.x + PW, P0.y + PH);
-    const float TOPO = 74 * s, RODAPE = 58 * s, LADO = 248 * s;
-    const bool com_painel = PW >= 1080 * s;
-    const float DW = com_painel ? fminf(340 * s, PW * 0.28f) : 0;
+    const float fonte = F1_FONTES_PCT[g_f1.fonte] / 100.0f;
+    const float PW = fminf(1080 * s * (0.7f + g_f1.largura * 0.1f), D.x - 24 * s);
+    const float PH = fminf(680 * s * (0.7f + g_f1.altura * 0.1f), D.y - 24 * s);
+    const float borda = 6 * s;
+    const ImVec2 curso(D.x - PW - 2 * borda, D.y - PH - 2 * borda);
+    auto posicao = [&] {
+        return ImVec2(borda + curso.x * (g_f1.x / 1000.0f), borda + curso.y * (g_f1.y / 1000.0f));
+    };
+    const ImVec2 P0 = posicao(), P1(P0.x + PW, P0.y + PH);
+    const float TOPO = 63 * s, RODAPE = 49 * s, LADO = 96 * s, MARGEM = 18 * s;
+    const bool com_painel = PW >= 790 * s;
+    const bool compacto = PW < 620 * s;
+    const float DW = com_painel ? fminf(270 * s, PW * 0.28f) : 0;
+    const float busca_w = fminf(280 * s, PW - LADO - 2 * MARGEM);
+    bool puxador = false;
 
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(D);
@@ -2067,38 +2615,77 @@ extern "C" void imgui_desenha(MenuCfg* c)
     ImGui::PopStyleColor();
     if (vis)
     {
+        g_f1_puxador.habilitado = false;
+        if (!caixa)
+        {
+            const ImVec2 a(P0.x + 2 * s, P0.y + 4 * s);
+            const ImVec2 tamanho(PW - MARGEM - busca_w - 8 * s, TOPO - 14 * s);
+            g_f1_puxador.min = a;
+            g_f1_puxador.max = ImVec2(a.x + tamanho.x, a.y + tamanho.y);
+            g_f1_puxador.origem = P0;
+            g_f1_puxador.curso = curso;
+            g_f1_puxador.borda = borda;
+            g_f1_puxador.habilitado = true;
+            ImGui::SetCursorScreenPos(a);
+            ImGui::InvisibleButton("##move_f1_window", tamanho);
+            puxador = ImGui::IsItemHovered() || g_f1_puxador.movendo;
+            if (!g_f1_puxador.movendo && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                ImGui::SetTooltip("Drag to move the F1 window");
+        }
         g_ajuda = NULL; g_ajuda_titulo = NULL;
         ImDrawList* d = ImGui::GetWindowDrawList();
         ImFont* fb = g_hud_bold ? g_hud_bold : ImGui::GetFont();
         ImFont* fsemi = g_ui_semi ? g_ui_semi : ImGui::GetFont();
         ImFont* fr = ImGui::GetFont();
-        // panel: shadow, near-black body, hairline border, corner brackets
-        d->AddRectFilled(ImVec2(P0.x + 8 * s, P0.y + 10 * s), ImVec2(P1.x + 8 * s, P1.y + 10 * s), cor(ImVec4(0, 0, 0, 0.35f)));
-        d->AddRectFilled(P0, P1, cor(PAINEL));
-        d->AddRectFilled(P0, ImVec2(P0.x + LADO, P1.y), cor(ImVec4(1, 1, 1, 0.022f)));   // sidebar
-        d->AddRect(P0, P1, cor(ImVec4(1, 1, 1, 0.08f)));
-        cantos(d, ImVec2(P0.x - 5 * s, P0.y - 5 * s), ImVec2(P1.x + 5 * s, P1.y + 5 * s), 14 * s, cor(ImVec4(1, 1, 1, 0.30f)), 1.0f * s);
+        d->AddRectFilled(ImVec2(P0.x + 5 * s, P0.y + 7 * s), ImVec2(P1.x + 5 * s, P1.y + 7 * s), cor(ImVec4(0, 0, 0, 0.40f)));
+        d->AddRectFilled(P0, P1, cor(F1_FUNDO));
+        d->PushClipRect(P0, P1, true);
+        for (float x = P0.x; x < P1.x + PH; x += 5 * s)
+            d->AddLine(ImVec2(x, P0.y), ImVec2(x - PH, P1.y), cor(TEXTO, 0.018f));
+        d->PopClipRect();
+        d->AddRectFilled(P0, ImVec2(P0.x + LADO, P1.y), cor(ImVec4(0.047f, 0.048f, 0.052f, 1)));
+        d->AddLine(ImVec2(P0.x + LADO, P0.y), ImVec2(P0.x + LADO, P1.y), cor(F1_BORDA));
+        d->AddRect(P0, P1, cor(F1_BORDA));
+        d->AddRectFilledMultiColor(ImVec2(P0.x + 1, P0.y + 1), ImVec2(P1.x - 1, P0.y + 2.5f * s),
+                                  cor(F1_AZUL), cor(ImVec4(0.61f, 0.57f, 0.36f, 1)),
+                                  cor(ImVec4(0.61f, 0.57f, 0.36f, 1)), cor(F1_AZUL));
+
+        ImGui::PushFont(fr, 16.5f * fonte * s / ImGui::GetStyle().FontScaleDpi);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * s, 3 * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 5 * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Border, F1_BORDA);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.115f, 0.118f, 0.123f, 1));
+        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.12f, 0.123f, 0.128f, 1));
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.15f, 0.25f, 0.34f, 1));
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, F1_SECUNDARIO);
 
         // ---- header: the title over the sidebar, the search box at the right ----
         {
-            const float tx = P0.x + 30 * s, ty = P0.y + 22 * s;
-            espacado(d, fsemi, 22 * s, ImVec2(tx, ty), cor(TEXTO), "SETTINGS", 4.0f * s);
-            d->AddRectFilled(ImVec2(tx, ty + 34 * s), ImVec2(tx + 26 * s, ty + 36 * s), cor(ACENTO_VIVO));
-            char credito[48];
-            snprintf(credito, sizeof credito, "PC port by %s", g_autor_port);
-            d->AddText(fr, 13 * s, ImVec2(tx + 36 * s, ty + 28 * s), cor(APAGADO), credito);
-            espacado(d, fr, 11.5f * s, ImVec2(P0.x + LADO + 30 * s, P0.y + 30 * s), cor(APAGADO), "RESIDENT EVIL  DEAD AIM", 3.0f * s);
+            const float ty = P0.y + 15 * s;
+            const float fonte_cab = fminf(fonte, 1.15f);
+            d->PushClipRect(ImVec2(P0.x, P0.y), ImVec2(P0.x + 58 * s, P0.y + TOPO), true);
+            d->AddText(fsemi, 18 * fonte_cab * s, ImVec2(P0.x + 17 * s, ty), cor(F1_AZUL), f1_nome_tecla());
+            d->PopClipRect();
+            for (int i = 0; i < 6; ++i)
+                d->AddCircleFilled(ImVec2(P0.x + (60 + i % 2 * 5) * s, ty + (4 + i / 2 * 5) * s),
+                                   1.25f * s, cor(puxador ? F1_AZUL : F1_SECUNDARIO));
+            if (!compacto)
+                d->AddText(fsemi, 20 * fonte_cab * s, ImVec2(P0.x + LADO + MARGEM, ty), cor(TEXTO), "Dead Aim Settings");
             // search (Ctrl+F)
-            const float bw = 290 * s, bh = 32 * s, bx = P1.x - 30 * s - bw, by = P0.y + (TOPO - bh) * 0.5f;
+            const float bw = busca_w, bh = fmaxf(32 * s, ImGui::GetFrameHeight());
+            const float bx = P1.x - MARGEM - bw, by = P0.y + (55 * s - bh) * 0.5f;
             const bool foco_busca = ImGui::IsKeyDown(ImGuiMod_Ctrl) && ImGui::IsKeyPressed(ImGuiKey_F);
             d->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), cor(ImVec4(1, 1, 1, g_buscando ? 0.07f : 0.04f)));
             d->AddRect(ImVec2(bx, by), ImVec2(bx + bw, by + bh), cor(g_buscando ? TEXTO : ImVec4(1, 1, 1, 0.10f), g_buscando ? 0.5f : 1.0f));
             {   // magnifier
                 const ImVec2 lc(bx + 17 * s, by + bh * 0.5f - 1 * s);
-                d->AddCircle(lc, 5.0f * s, cor(APAGADO), 16, 1.5f * s);
-                d->AddLine(ImVec2(lc.x + 3.6f * s, lc.y + 3.6f * s), ImVec2(lc.x + 8 * s, lc.y + 8 * s), cor(APAGADO), 1.7f * s);
+                d->AddCircle(lc, 5.0f * s, cor(F1_SECUNDARIO), 16, 1.5f * s);
+                d->AddLine(ImVec2(lc.x + 3.6f * s, lc.y + 3.6f * s), ImVec2(lc.x + 8 * s, lc.y + 8 * s), cor(F1_SECUNDARIO), 1.7f * s);
             }
             ImGui::SetCursorScreenPos(ImVec2(bx + 30 * s, by + (bh - ImGui::GetFrameHeight()) * 0.5f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
             ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
             ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -2106,15 +2693,15 @@ extern "C" void imgui_desenha(MenuCfg* c)
             if (foco_busca) ImGui::SetKeyboardFocusHere();
             ImGui::InputTextWithHint("##busca", "Search settings   (Ctrl+F)", g_busca, sizeof g_busca);
             ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar();
             if (g_busca[0])
             {   // clear
                 const ImVec2 xc(bx + bw - 16 * s, by + bh * 0.5f);
                 const bool hx = ImGui::IsMouseHoveringRect(ImVec2(xc.x - 10 * s, xc.y - 10 * s), ImVec2(xc.x + 10 * s, xc.y + 10 * s));
-                d->AddLine(ImVec2(xc.x - 4 * s, xc.y - 4 * s), ImVec2(xc.x + 4 * s, xc.y + 4 * s), cor(hx ? TEXTO : APAGADO), 1.5f * s);
-                d->AddLine(ImVec2(xc.x + 4 * s, xc.y - 4 * s), ImVec2(xc.x - 4 * s, xc.y + 4 * s), cor(hx ? TEXTO : APAGADO), 1.5f * s);
+                d->AddLine(ImVec2(xc.x - 4 * s, xc.y - 4 * s), ImVec2(xc.x + 4 * s, xc.y + 4 * s), cor(hx ? TEXTO : F1_SECUNDARIO), 1.5f * s);
+                d->AddLine(ImVec2(xc.x + 4 * s, xc.y - 4 * s), ImVec2(xc.x - 4 * s, xc.y + 4 * s), cor(hx ? TEXTO : F1_SECUNDARIO), 1.5f * s);
                 if (hx && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { g_busca[0] = 0; ui_som(2); }
             }
-            d->AddRectFilled(ImVec2(P0.x + LADO, P0.y + TOPO), ImVec2(P1.x, P0.y + TOPO + 1), cor(ImVec4(1, 1, 1, 0.07f)));
         }
         g_buscando = g_busca[0] != 0;
         const bool digitando = io.WantTextInput;
@@ -2122,64 +2709,71 @@ extern "C" void imgui_desenha(MenuCfg* c)
         // ---- categories down the sidebar ----
         int novo = g_secao;
         {
-            const float ey0 = P0.y + TOPO + 18 * s;
-            const float eh = fminf(50 * s, (P1.y - RODAPE - ey0) / cat_n());
-            static float marca_y = -1;
-            const float alvo = ey0 + g_secao * eh;
-            if (marca_y < 0) marca_y = alvo;
-            marca_y += (alvo - marca_y) * fminf(1.0f, io.DeltaTime * 18.0f);
-            if (!g_buscando)
-            {
-                d->AddRectFilled(ImVec2(P0.x, marca_y), ImVec2(P0.x + LADO, marca_y + eh), cor(ImVec4(1, 1, 1, 0.055f)));
-                d->AddRectFilled(ImVec2(P0.x, marca_y), ImVec2(P0.x + 3 * s, marca_y + eh), cor(ACENTO_VIVO));
-            }
+            const float ey0 = P0.y + TOPO - 9 * s;
+            const float eh = fminf(68 * s, (P1.y - RODAPE - ey0) / cat_n());
             static int hov_ant = -1; int hov_agora = -1;
             for (int i = 0; i < cat_n(); i++)
             {
-                const ImVec2 a(P0.x, ey0 + i * eh), b(P0.x + LADO, ey0 + (i + 1) * eh);
-                const bool hov = !caixa && ImGui::IsMouseHoveringRect(a, b), sel = g_secao == i && !g_buscando;
+                const ImVec2 a(P0.x + 6 * s, ey0 + i * eh), b(P0.x + LADO - 6 * s, ey0 + (i + 1) * eh - 3 * s);
+                ImGui::SetCursorScreenPos(a);
+                if (ImGui::InvisibleButton(g_cat_nome[i], ImVec2(b.x - a.x, b.y - a.y), ImGuiButtonFlags_EnableNav) && !caixa)
+                {
+                    novo = i;
+                    g_busca[0] = 0;
+                    g_buscando = false;
+                }
+                const bool hov = !caixa && (ImGui::IsItemHovered() || ImGui::IsItemFocused());
+                const bool sel = g_secao == i && !g_buscando;
                 if (hov) hov_agora = i;
-                if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) { novo = i; g_busca[0] = 0; g_buscando = false; }
-                ImGui::PushID(i);
-                const float t = anima(ImGui::GetID("cat"), sel ? 1.0f : hov ? 0.6f : 0.0f, 16.0f);
-                ImGui::PopID();
-                if (hov && !sel) d->AddRectFilled(a, b, cor(ImVec4(1, 1, 1, 0.025f)));
-                char num[4]; snprintf(num, sizeof num, "%02d", i + 1);
-                d->AddText(fr, 12 * s, ImVec2(a.x + 30 * s, a.y + (eh - 12 * s) * 0.5f), cor(sel ? ACENTO_VIVO : APAGADO, sel ? 1.0f : 0.7f), num);
-                espacado(d, fsemi, 15 * s, ImVec2(a.x + 60 * s + t * 4 * s, a.y + (eh - 15 * s) * 0.5f - 1 * s), cor(mistura(APAGADO, TEXTO, t)), g_cat_maius[i], 2.4f * s);
+                if (sel || hov)
+                {
+                    d->AddRectFilled(a, b, cor(F1_FUNDO));
+                    d->AddRect(a, b, cor(F1_BORDA));
+                }
+                if (sel) d->AddRectFilled(a, ImVec2(a.x + 2 * s, b.y), cor(F1_AZUL));
+                const ImVec4 tinta = sel || i == CAT_INTERFACE ? F1_AZUL : hov ? TEXTO : F1_SECUNDARIO;
+                const float mx = (a.x + b.x) * 0.5f;
+                const bool legenda = eh >= 36 * s;
+                icone_secao(d, i, ImVec2(mx, (a.y + b.y) * 0.5f - (legenda ? 7 * s : 0)),
+                            fminf(1.16f * s, eh / 26), cor(tinta));
+                if (legenda)
+                {
+                    const float fs = 12 * fminf(fonte, 1.15f) * s;
+                    const float tw = fsemi->CalcTextSizeA(fs, FLT_MAX, 0, g_cat_nome[i]).x;
+                    d->AddText(fsemi, fs, ImVec2(mx - tw * 0.5f, (a.y + b.y) * 0.5f + 8 * s),
+                               cor(sel || i == CAT_INTERFACE ? TEXTO : tinta), g_cat_nome[i]);
+                }
+                else if (hov) ImGui::SetTooltip("%s", g_cat_nome[i]);
             }
             if (hov_agora >= 0 && hov_agora != hov_ant) ui_som(0);
             hov_ant = hov_agora;
         }
         if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadL1) || ImGui::IsKeyPressed(ImGuiKey_Q))) { novo = (g_secao + cat_n() - 1) % cat_n(); g_busca[0] = 0; }
         if (!caixa && !digitando && (ImGui::IsKeyPressed(ImGuiKey_PageDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1) || ImGui::IsKeyPressed(ImGuiKey_E))) { novo = (g_secao + 1) % cat_n(); g_busca[0] = 0; }
-        static int cat_ant = -1; static double troca_em = -10; static float dir = 1;
-        if (novo != g_secao) { dir = novo > g_secao ? 1.0f : -1.0f; g_secao = novo; ui_som(1); }
-        if (cat_ant != g_secao) { if (cat_ant >= 0) troca_em = agora; cat_ant = g_secao; }
+        if (novo != g_secao) { g_secao = novo; ui_som(1); }
         g_buscando = g_busca[0] != 0;
-        const float tt = ease_out((float)((agora - troca_em) / 0.16));
 
         // ---- the options ----
-        const float cy0 = P0.y + TOPO + 6 * s, cx0 = P0.x + LADO + 14 * s;
-        const float cx1 = P1.x - (com_painel ? DW + 20 * s : 14 * s), ch = P1.y - RODAPE - 6 * s - cy0;
-        {   // category title over the list
-            const char* t = g_buscando ? "SEARCH RESULTS" : g_cat_maius[g_secao];
-            ImGui::SetCursorScreenPos(ImVec2(cx0, cy0));
-            (void)t;
-        }
-        ImGui::SetCursorScreenPos(ImVec2(cx0 + (1 - tt) * 12 * s * dir, cy0));
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, fmaxf(alfa * (0.10f + 0.90f * tt), 0.01f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 2 * s));
+        const float cy0 = P0.y + TOPO + 7 * s, cx0 = P0.x + LADO + MARGEM;
+        const float cx1 = P1.x - (com_painel ? DW + 2 * MARGEM : MARGEM);
+        const float base = P1.y - RODAPE - 8 * s;
+        painel_f1(d, ImVec2(cx0, cy0 - 7 * s), ImVec2(cx1, base),
+                  g_buscando ? "Search results" : g_cat_nome[g_secao], s);
+        ImGui::SetCursorScreenPos(ImVec2(cx0 + 1, cy0));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(9 * s, 4 * s));
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 4 * s);
-        const bool cvis = ImGui::BeginChild("##content", ImVec2(cx1 - cx0, ch), ImGuiChildFlags_AlwaysUseWindowPadding, 0);
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 7 * s);
+        ImGui::PushID(g_buscando ? CAT_N : g_secao);
+        const bool cvis = ImGui::BeginChild("##content", ImVec2(cx1 - cx0 - 2, base - cy0 - 1),
+                                            ImGuiChildFlags_AlwaysUseWindowPadding, 0);
         if (cvis)
         {
             if (g_buscando)
             {   // every category, only the matching options, each tagged with its category
                 g_busca_hits = 0;
-                ImGui::Dummy(ImVec2(0, 10 * s));
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 0));
                 for (int i = 0; i < cat_n(); i++) { g_busca_cat_nome = g_cat_nome[i]; categoria(c, i); }
+                ImGui::PopStyleVar();
                 g_busca_cat_nome = NULL;
                 if (!g_busca_hits)
                 {
@@ -2192,38 +2786,34 @@ extern "C" void imgui_desenha(MenuCfg* c)
             ImGui::Dummy(ImVec2(0, 18 * s));
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar(3);
+        ImGui::PopID();
+        ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
 
         // ---- description panel (the option under the pointer, or the category) ----
         if (com_painel)
         {
-            const ImVec2 a(P1.x - DW, P0.y + TOPO), b(P1.x, P1.y - RODAPE);
-            d->AddRectFilled(a, b, cor(ImVec4(0, 0, 0, 0.25f)));
-            d->AddRectFilled(a, ImVec2(a.x + 1, b.y), cor(ImVec4(1, 1, 1, 0.07f)));
-            const float px = a.x + 28 * s, w = b.x - a.x - 56 * s;
-            float y = a.y + 28 * s;
-            espacado(d, fr, 11 * s, ImVec2(px, y), cor(ACENTO_VIVO), g_ajuda ? "OPTION" : g_buscando ? "SEARCH" : "CATEGORY", 2.6f * s);
-            y += 24 * s;
+            const ImVec2 a(cx1 + MARGEM, cy0 - 7 * s), b(P1.x - MARGEM, base);
+            painel_f1(d, a, b, "Details", s);
+            const float px = a.x + MARGEM, w = b.x - a.x - 2 * MARGEM;
+            float y = a.y + 24 * s;
             const char* titulo = g_ajuda && g_ajuda_titulo ? g_ajuda_titulo : g_buscando ? "Search" : g_cat_nome[g_secao];
-            d->AddText(fb, 22 * s, ImVec2(px, y), cor(TEXTO), titulo, NULL, w);
-            y += fb->CalcTextSizeA(22 * s, FLT_MAX, w, titulo).y + 14 * s;
-            d->AddRectFilled(ImVec2(px, y), ImVec2(px + w, y + 1), cor(ImVec4(1, 1, 1, 0.08f)));
-            y += 18 * s;
+            d->AddText(fb, 20 * s * fonte, ImVec2(px, y), cor(F1_AZUL), titulo, NULL, w);
+            y += fb->CalcTextSizeA(20 * s * fonte, FLT_MAX, w, titulo).y + 10 * s;
+            d->AddRectFilled(ImVec2(px, y), ImVec2(px + w, y + 1), cor(F1_BORDA));
+            y += 12 * s;
             const char* texto = g_ajuda ? g_ajuda : g_buscando ? "Type part of a setting's name or of its description. Click a category to leave the search."
                                                                : g_cat_desc[g_secao];
-            d->AddText(fr, 15 * s, ImVec2(px, y), cor(ImVec4(0.74f, 0.74f, 0.71f, 1)), texto, NULL, w);
+            d->AddText(fr, 16 * s * fonte, ImVec2(px, y), cor(F1_SECUNDARIO), texto, NULL, w);
             if (g_ajuda && contem(g_ajuda, "restart"))
             {   // this one needs a restart
                 const float bh = 28 * s, by = b.y - 26 * s - bh;
                 const char* t = "APPLIES AFTER A RESTART";
                 const float tw2 = largura_espacado(fsemi, 11 * s, t, 1.8f * s);
-                d->AddRect(ImVec2(px, by), ImVec2(px + tw2 + 34 * s, by + bh), cor(ACENTO_VIVO, 0.9f));
-                d->AddRectFilled(ImVec2(px + 12 * s, by + bh * 0.5f - 3 * s), ImVec2(px + 18 * s, by + bh * 0.5f + 3 * s), cor(ACENTO_VIVO));
+                d->AddRect(ImVec2(px, by), ImVec2(px + tw2 + 34 * s, by + bh), cor(F1_BORDA));
+                d->AddRectFilled(ImVec2(px + 12 * s, by + bh * 0.5f - 3 * s), ImVec2(px + 18 * s, by + bh * 0.5f + 3 * s), cor(F1_AZUL));
                 espacado(d, fsemi, 11 * s, ImVec2(px + 26 * s, by + (bh - 11 * s) * 0.5f - 1), cor(TEXTO), t, 1.8f * s);
             }
-            else if (!g_ajuda)
-                d->AddText(fr, 13.5f * s, ImVec2(px, b.y - 70 * s), cor(APAGADO), "Point at an option to see what it does. Changes apply at once and are saved automatically.", NULL, w);
         }
 
         // ---- footer: status at the left, prompts and Quit game at the right ----
@@ -2233,14 +2823,14 @@ extern "C" void imgui_desenha(MenuCfg* c)
             char c0[32], c1[40];
             snprintf(c0, sizeof c0, "%.0f FPS", c->fps); snprintf(c1, sizeof c1, "%d \xC3\x97 %d", c->W, c->H);
             const char* chips[3] = { c0, c1, c->output ? c->output : "-" };
-            float x = P0.x + 30 * s;
-            const float fs2 = 12.5f * s, cy = fy + (RODAPE - fs2) * 0.5f - 1;
-            for (int i = 0; i < 3; i++)
+            float x = cx0;
+            const float fs2 = 14 * s, cy = fy + (RODAPE - fs2) * 0.5f - 1;
+            for (int i = 0; i < (compacto ? 1 : 3); i++)
             {
                 if (i == 0) { d->AddRectFilled(ImVec2(x, cy + fs2 * 0.5f - 2.5f * s), ImVec2(x + 5 * s, cy + fs2 * 0.5f + 2.5f * s), cor(c->fps >= 55 ? ImVec4(0.45f, 0.70f, 0.45f, 1) : ImVec4(0.85f, 0.62f, 0.25f, 1))); x += 12 * s; }
-                d->AddText(fr, fs2, ImVec2(x, cy), cor(i == 0 ? TEXTO : APAGADO), chips[i]);
+                d->AddText(fr, fs2, ImVec2(x, cy), cor(i == 0 ? TEXTO : F1_SECUNDARIO), chips[i]);
                 x += fr->CalcTextSizeA(fs2, FLT_MAX, 0, chips[i]).x + 12 * s;
-                if (i < 2) { d->AddRectFilled(ImVec2(x, cy + 2 * s), ImVec2(x + 1, cy + fs2), cor(ImVec4(1, 1, 1, 0.15f))); x += 13 * s; }
+                if (!compacto && i < 2) { d->AddRectFilled(ImVec2(x, cy + 2 * s), ImVec2(x + 1, cy + fs2), cor(ImVec4(1, 1, 1, 0.15f))); x += 13 * s; }
             }
             // Quit game (asks first), right end
             const float qfs = 12.5f * s, qw = largura_espacado(fsemi, qfs, "QUIT GAME", 1.6f * s) + 50 * s, qh = 32 * s;
@@ -2248,8 +2838,8 @@ extern "C" void imgui_desenha(MenuCfg* c)
             const bool hq = !caixa && ImGui::IsMouseHoveringRect(qa, qb);
             static bool hq_ant; if (hq && !hq_ant) ui_som(0); hq_ant = hq;
             const float tq = anima(ImGui::GetID("##quit_hover"), hq ? 1.0f : 0.0f, 16.0f);
-            d->AddRectFilled(qa, qb, cor(mistura(ImVec4(1, 1, 1, 0.03f), ImVec4(ACENTO.x, ACENTO.y, ACENTO.z, 0.9f), tq)));
-            d->AddRect(qa, qb, cor(mistura(ImVec4(ACENTO_VIVO.x, ACENTO_VIVO.y, ACENTO_VIVO.z, 0.55f), ImVec4(0.92f, 0.88f, 0.84f, 0.9f), tq)));
+            d->AddRectFilled(qa, qb, cor(mistura(F1_PAINEL, ImVec4(0.16f, 0.21f, 0.27f, 1), tq)));
+            d->AddRect(qa, qb, cor(mistura(F1_BORDA, F1_AZUL, tq)));
             const ImVec2 ic(qa.x + 18 * s, (qa.y + qb.y) * 0.5f + 1 * s);
             const ImU32 icor = cor(TEXTO);
             d->PathArcTo(ic, 5.5f * s, -1.5708f + 0.75f, -1.5708f + 6.2832f - 0.75f, 16);
@@ -2274,10 +2864,16 @@ extern "C" void imgui_desenha(MenuCfg* c)
         {   // narrow window: the help sits over the bottom of the list
             const float hy = P1.y - RODAPE - 46 * s;
             d->AddRectFilled(ImVec2(P0.x + LADO, hy), ImVec2(P1.x, hy + 46 * s), cor(ImVec4(0.02f, 0.022f, 0.025f, 0.97f)));
-            d->AddText(fr, 14 * s, ImVec2(P0.x + LADO + 16 * s, hy + 14 * s), cor(TEXTO), g_ajuda, NULL, PW - LADO - 32 * s);
+            d->AddText(fr, 16 * s * fonte, ImVec2(P0.x + LADO + 16 * s, hy + 12 * s), cor(TEXTO), g_ajuda, NULL, PW - LADO - 32 * s);
         }
         // the right mouse button goes back (outside the search box)
         if (!caixa && !digitando && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) aberto = false;
+        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
+            g_f1_puxador.habilitado = false;
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !g_f1_puxador.movendo) f1_salva_layout();
+        ImGui::PopStyleColor(5);
+        ImGui::PopStyleVar(4);
+        ImGui::PopFont();
     }
     if (vis) ImGui::End();
     else if (!so_caixa) ImGui::End();

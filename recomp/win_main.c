@@ -79,6 +79,8 @@ static int g_ws = 1, g_fs = 2, g_escala = 4, g_nitidez = 25, g_aa = 1, g_vsync =
 static float nitidez_efetiva(void) { return g_nitidez / 100.f * 0.5f; }
 static int g_gl_filtro_ap = -1;
 static volatile int g_menu, g_menu_sel; static DWORD g_menu_fechou;
+static int g_keybind_menu;
+int g_titulo_options_mouse;
 static int g_teste_s;   // teste automático (config teste_segundos=N)
 static int g_imgui_ok; static float g_fps_val; static char g_gpu_nome[128];   // menu F1 no estilo dos ports de PC (Dear ImGui)
 extern int g_crosshair_style;
@@ -386,7 +388,7 @@ extern int g_lightgun;
 void lightgun_pointer(int x, int y, int width, int height, unsigned buttons, int active);
 // The port draws one pointer of its own (F1 and the game's menus); the Windows cursor stays hidden over the
 // window while it is shown (SetCursor(NULL) alone let the system cursor show on top of it on some PCs).
-static int ponteiro_proprio(void) { return g_menu || g_menu_cursor; }
+static int ponteiro_proprio(void) { return g_menu || g_keybind_menu || g_menu_cursor; }
 static void cursor_os(int mostra)
 {   // (reads the display count first, so calling it again never drifts the count further)
     int n = ShowCursor(FALSE); n = ShowCursor(TRUE);
@@ -455,6 +457,11 @@ static const char* const g_tecla_padrao[12] = { "W A S D", "Shift", "Botão dire
 static char g_tecla_nome[12][64];
 static int g_tecla_vk[12];          // código de cada ação do launcher (0 = nenhuma)
 static int g_vk_menu_port = VK_F1;  // abre o menu do port (key_11)
+static unsigned char g_pc_keys[256], g_pc_key_taps[256];
+static int g_pc_bind[PC_N];
+static char g_pc_bind_path[MAX_PATH * 2];
+static const int g_pc_andar[] = { 'W', 'S', 'A', 'D' };
+static const int g_pc_setas[] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT };
 static volatile int g_mb_lado;      // botão lateral do mouse
 static int vk_do_nome(const char* n)
 {
@@ -501,17 +508,109 @@ static int vk_seguro(int vk)
     default: return (GetAsyncKeyState(vk) & 0x8000) != 0;
     }
 }
-typedef struct { int vk; uint32_t bit; } TeclaMenu;
-static const TeclaMenu g_teclas_menu[] = {   // só nos menus do jogo
-    { VK_UP, B_UP }, { 'W', B_UP }, { VK_DOWN, B_DOWN }, { 'S', B_DOWN }, { VK_LEFT, B_LEFT }, { 'A', B_LEFT }, { VK_RIGHT, B_RIGHT }, { 'D', B_RIGHT },
-    { 'E', B_CROSS }, { VK_SPACE, B_CROSS }, { 'Z', B_CROSS },
-    { VK_ESCAPE, B_TRI }, { VK_BACK, B_TRI }, { 'X', B_CIR }, { 'C', B_SQR },
-    { VK_PRIOR, B_L1 }, { VK_NEXT, B_R1 },
-};
-typedef struct { int vk; uint32_t bit; } TeclaSistema;
-static const TeclaSistema g_teclas_sistema[] = {   // nos dois: START abre o menu do jogo/pausa e passa telas
-    { VK_RETURN, B_START },
-};
+
+void pc_bind_mouse(unsigned por_botao[PC_MOUSE_BUTTONS])
+{
+    memset(por_botao, 0, PC_MOUSE_BUTTONS * sizeof *por_botao);
+    if (g_lightgun) return;
+    for (int i = 1; i < 11; ++i)
+    {
+        const int botao = g_tecla_vk[i] - VK_MOUSE_ESQ;
+        if (botao >= 0 && botao < PC_MOUSE_BUTTONS)
+            por_botao[botao] |= 1u << g_acao_launcher[i];
+    }
+    if (!por_botao[VK_MOUSE_MEIO - VK_MOUSE_ESQ])
+        por_botao[VK_MOUSE_MEIO - VK_MOUSE_ESQ] = 1u << PC_RECARREGAR;
+
+    extern int g_mouse_separado;
+    if (!g_mouse_separado)
+        for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
+            if (por_botao[i] & (1u << PC_MIRAR))
+                por_botao[i] = (por_botao[i] & ~(1u << PC_MIRAR)) | (1u << PC_ATIRAR);
+}
+static int pc_bind_valido(unsigned vk)
+{
+    return vk == 0 || (vk >= VK_BACK && vk <= VK_OEM_102 &&
+           vk != VK_ESCAPE && vk != VK_F8 && vk != VK_F9 && vk != VK_F10 && vk != VK_F11 &&
+           vk != VK_LWIN && vk != VK_RWIN && vk != VK_MENU && vk != VK_LMENU && vk != VK_RMENU);
+}
+
+static void pc_bind_carrega(void)
+{
+    snprintf(g_pc_bind_path, sizeof g_pc_bind_path, "%s\\config\\keybinds.ini", g_root);
+    for (int a = 0; a < PC_N; ++a)
+    {
+        char id[12];
+        snprintf(id, sizeof id, "action_%d", a);
+        const unsigned vk = GetPrivateProfileIntA("Keyboard", id, -1, g_pc_bind_path);
+        g_pc_bind[a] = pc_bind_valido(vk) ? (int)vk : -1;
+    }
+}
+
+static void pc_bind_salva(void)
+{
+    char entradas[PC_N * 24 + 1] = {0};
+    int fim = 0;
+    for (int a = 0; a < PC_N; ++a)
+        fim += snprintf(entradas + fim, sizeof entradas - fim, "action_%d=%d", a, g_pc_bind[a]) + 1;
+    if (!WritePrivateProfileSectionA("Keyboard", entradas, g_pc_bind_path))
+        fprintf(stderr, "[keybind] Could not save keyboard settings (Windows error %lu)\n", GetLastError());
+}
+
+int pc_bind_le(int acao)
+{
+    if (acao < 0 || acao >= PC_N) return 0;
+    if (g_pc_bind[acao] >= 0) return g_pc_bind[acao];
+    if (acao <= PC_DIR) return g_pc_andar[acao];
+    for (int i = 1; i < 11; ++i)
+        if (g_acao_launcher[i] == acao && g_tecla_vk[i] > 0 && g_tecla_vk[i] < 256)
+            return g_tecla_vk[i];
+    return 0;
+}
+
+static int pc_bind_usa(int acao, int vk)
+{
+    if (g_pc_bind[acao] >= 0) return g_pc_bind[acao] == vk;
+    if (acao <= PC_DIR) return g_pc_andar[acao] == vk || g_pc_setas[acao] == vk;
+    for (int i = 1; i < 11; ++i)
+        if (g_acao_launcher[i] == acao && g_tecla_vk[i] == vk) return 1;
+    return 0;
+}
+
+int pc_bind_muda(int acao, unsigned vk)
+{
+    if (acao < 0 || acao >= PC_N || !pc_bind_valido(vk) ||
+        (vk && g_imgui_ok && imgui_f1_usa_tecla(vk, 0))) return 0;
+    for (int a = 0; a < PC_N; ++a)
+        if (a != acao && vk && pc_bind_usa(a, (int)vk)) return -1;
+    g_pc_bind[acao] = (int)vk;
+    pc_bind_salva();
+    fprintf(stderr, "[keybind] action %d = VK %u\n", acao, vk);
+    return 1;
+}
+
+void pc_bind_restaura(void)
+{
+    for (int a = 0; a < PC_N; ++a) g_pc_bind[a] = -1;
+    pc_bind_salva();
+}
+
+static int pc_tecla(const unsigned char trava[256], int vk)
+{
+    return vk > 0 && vk < 256 && !trava[vk] && (g_pc_keys[vk] || g_pc_key_taps[vk]);
+}
+
+static int pc_acao_teclado(const unsigned char trava[256], int acao)
+{
+    if (g_pc_bind[acao] >= 0) return pc_tecla(trava, g_pc_bind[acao]);
+    if (acao <= PC_DIR)
+    {
+        return pc_tecla(trava, g_pc_andar[acao]) || pc_tecla(trava, g_pc_setas[acao]);
+    }
+    for (int i = 1; i < 11; ++i)
+        if (g_acao_launcher[i] == acao && pc_tecla(trava, g_tecla_vk[i])) return 1;
+    return 0;
+}
 
 static void grava_glitch_auto(void)
 {   // a primeira leitura de alvo com páginas sobrescritas (o caso do glitch roxo/verde): grava 8 quadros
@@ -711,6 +810,7 @@ static float g_rolou_x = -1, g_rolou_y = -1;   // inventory: the row cell a hove
 static int g_pulso_x, g_pulso_tri;
 static volatile LONG g_roda;   // wheel notches not yet sent (game menus)
 static DWORD g_confirmou_t;   // when a click last confirmed an entry
+static unsigned g_menu_toques_ant;   // last left click handled by the game's menus
 #define CONFIRMA() (g_pulso_x = 3, g_confirmou_t = GetTickCount())
 // something on screen the pointer can use: menu text this frame (gs_gl.c), or the inventory's frame
 static int menu_tem_alvo(void)
@@ -726,7 +826,7 @@ static int menu_mouse(uint32_t* b)
     // nav: steering the game's highlight to the entry (or inventory cell) under the pointer, one d-pad press at
     // a time: press for two reads, then wait until the highlight moved (or give up: nothing there to reach)
     static struct { int on, clique, passos, fase, segura, linhas, espera, quer; uint32_t dir; float x, y; GsMenuItem antes; unsigned seq; } nav;
-    static float hx = -1, hy = -1; static DWORD hover_t; static unsigned toques_ant;
+    static float hx = -1, hy = -1; static DWORD hover_t;
     if (!g_mouse_on) return 0;
     // The pointer is for menus only. Out of control without one on screen (a door, a cutscene, an event
     // camera, a death) moving the mouse used to bring it up over the picture all the same, and it stayed.
@@ -753,7 +853,7 @@ static int menu_mouse(uint32_t* b)
         }
     }
     { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL; if (teste) g_menu_cursor = 1; }
-    if (!g_menu_cursor || g_img_w <= 0 || g_img_h <= 0) { toques_ant = g_mb_esq_toques; nav.on = 0; return 0; }
+    if (!g_menu_cursor || g_img_w <= 0 || g_img_h <= 0) { g_menu_toques_ant = g_mb_esq_toques; nav.on = 0; return 0; }
     POINT pt; GetCursorPos(&pt); ScreenToClient(g_wnd, &pt);
     float gx = (pt.x - g_img_x) * 640.0f / g_img_w, gy = (pt.y - g_img_y) * (g_progressivo ? 480.0f : 448.0f) / g_img_h;
     int clique_teste = 0;
@@ -785,7 +885,7 @@ static int menu_mouse(uint32_t* b)
     if (g_rolou_x >= 0 && (!grade || fabsf(gx - g_rolou_x) > 30 || fabsf(gy - g_rolou_y) > 30)) g_rolou_x = -1;   // left that row cell   // the inventory: the frame is the highlight
     const unsigned seq = __atomic_load_n(&g_gs_menu_seq, __ATOMIC_ACQUIRE);
     const unsigned toques = g_mb_esq_toques;
-    int clicou = (toques != toques_ant && !g_mouse_trava) || clique_teste; toques_ant = toques;
+    int clicou = (toques != g_menu_toques_ant && !g_mouse_trava) || clique_teste; g_menu_toques_ant = toques;
     // the second click of a double click that already confirmed (on the entry that was highlighted): the next
     // screen is coming in, often still empty, and it took that click as one more X (NO reopened the prompt)
     if (clicou && GetTickCount() - g_confirmou_t < 400) clicou = 0;
@@ -970,12 +1070,15 @@ static int menu_mouse(uint32_t* b)
         // there and a click decides it, straight on the game's title task (mods.c titulo_gancho), no pad presses
         static float tx_ant = -1, ty_ant = -1;
         const float kx = titulo_k((float)g_img_w, (float)g_img_h * (g_progressivo ? 1.0f : 480.0f / 448.0f));
-        const int est = g_titulo_estado, item = titulo_item_em(est, 320.0f + (gx - 320.0f) / kx, gy);
+        const int est = g_titulo_estado;
+        const float ty = est == 17 && !g_progressivo && !clique_teste ? gy * (480.0f / 448.0f) : gy;
+        const int item = titulo_item_em(est, 320.0f + (gx - 320.0f) / kx, ty);
+        g_titulo_options_mouse = est == 17 && item == OPT_KEYBINDS_ID;
         const int mexeu = fabsf(gx - tx_ant) > 0.5f || fabsf(gy - ty_ant) > 0.5f; tx_ant = gx; ty_ant = gy;
         if (clicou)
         {
             int cmd = 0;
-            if (est == 17) { if (gx >= 0 && gx <= 640 && gy >= 0 && gy <= 480) cmd = TITULO_DECIDE << 8 | 0xFF; }
+            if (est == 17) { if (gx >= 0 && gx <= 640 && gy >= 0 && gy <= 480) cmd = (item == OPT_KEYBINDS_ID ? TITULO_OPTIONS : TITULO_DECIDE) << 8 | 0xFF; }
             else if (item >= 0) cmd = TITULO_DECIDE << 8 | item;
             if (cmd) { __atomic_store_n(&g_titulo_cmd, cmd, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
         }
@@ -1095,8 +1198,8 @@ static void poll_input(void)
 {
     uint32_t b = 0;   // botões do PS2: só controle e menus
     int lx = 128, ly = 128, rx = 128, ry = 128;
-    int ativo = GetForegroundWindow() == g_wnd && !IsIconic(g_wnd) && !g_menu && GetTickCount() - g_menu_fechou > 300;
-    { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL; if (teste) ativo = !g_menu; }
+    int ativo = GetForegroundWindow() == g_wnd && !IsIconic(g_wnd) && !g_menu && !g_keybind_menu && GetTickCount() - g_menu_fechou > 300;
+    { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL || getenv("RDA_TESTE_FUNDO") != NULL; if (teste) ativo = !g_menu && !g_keybind_menu; }
     static int jogo_ant = -1; static uint8_t trava[256];   // tecla presa na troca jogo<->menu: espera soltar
     // in play -> menu only once the game has given the player no command for a quarter of a second; back to
     // play at once. A slow frame in play used to flip to menu mode for an instant, and a held key or mouse
@@ -1104,56 +1207,39 @@ static void poll_input(void)
     int jogo = em_jogo_agora() || (jogo_ant == 1 && !em_menu_firme());
     if (jogo != jogo_ant)
     {
-        for (int vk = 1; vk < 256; vk++) trava[vk] = (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0;
+        for (int vk = 1; vk < 256; vk++) trava[vk] = g_pc_keys[vk];
         jogo_ant = jogo;
         g_mouse_trava = g_mb_esq || g_mb_dir || g_mb_meio || g_mb_lado;
         extern unsigned long g_vsync_count;
         fprintf(stderr, "[entrada] vsync %lu: %s\n", g_vsync_count, jogo ? "jogo (teclas como ações)" : "menu (teclas navegam)");
     }
     if (g_lightgun) poll_lightgun(ativo && jogo && !g_mouse_trava);
-    // (keys only with the game's window in front: the pointer tests (RDA_CLIQUE / RDA_PONTEIRO) force `ativo` on a
-    // window in the background, and keys typed elsewhere reached the test's pad: an intro skipped, a new game)
-    #define TECLA(vk) (ativo && GetForegroundWindow() == g_wnd && !trava[(vk) & 255] && (GetAsyncKeyState(vk) & 0x8000))
-    for (int vk = 1; vk < 256; vk++) if (trava[vk] && !(GetAsyncKeyState(vk) & 0x8000)) trava[vk] = 0;
+    for (int vk = 1; vk < 256; vk++) if (trava[vk] && !g_pc_keys[vk]) trava[vk] = 0;
+    uint32_t teclado = 0;
+    if (ativo)
+        for (int a = 0; a < PC_N; ++a)
+            if (pc_acao_teclado(trava, a)) teclado |= 1u << a;
 
     // ---- 1. ações do PC (teclado + mouse) ----
     uint32_t acoes = 0;
     if (jogo && ativo)
     {
-        static const struct { int vk, acao; } andar[] = { { 'W', PC_FRENTE }, { VK_UP, PC_FRENTE }, { 'S', PC_TRAS }, { VK_DOWN, PC_TRAS },
-                                                         { 'A', PC_ESQ }, { VK_LEFT, PC_ESQ }, { 'D', PC_DIR }, { VK_RIGHT, PC_DIR } };
-        for (unsigned i = 0; i < sizeof andar / sizeof andar[0]; i++) if (TECLA(andar[i].vk)) acoes |= 1u << andar[i].acao;
-        for (int i = 1; i < 11; i++)
-        {
-            int vk = g_tecla_vk[i], a = g_acao_launcher[i];
-            if (a < 0 || !vk) continue;
-            if (vk >= 0x100 ? (!g_lightgun && vk_seguro(vk)) : TECLA(vk)) acoes |= 1u << a;
-        }
-        {   // botão do meio: recarregar, se nenhuma ação do launcher usa ele
-            int usado = 0; for (int i = 1; i < 11; i++) if (g_tecla_vk[i] == VK_MOUSE_MEIO) usado = 1;
-            if (!g_lightgun && !usado && g_mb_meio) acoes |= 1u << PC_RECARREGAR;
-        }
-        extern int g_mouse_separado;
-        if (!g_mouse_separado && (acoes >> PC_MIRAR & 1)) acoes = (acoes & ~(1u << PC_MIRAR)) | 1u << PC_ATIRAR;   // um botão só: saca e atira (como o R1)
-    }
-    if (jogo && ativo)
-    {   // as mesmas ações também como os botões do PS2 que geram os MESMOS comandos na tabela do jogo (0x2A37C0):
-        // no jogo dá no mesmo, e as telas que leem o controle direto (pegar item, mensagens, escolhas Sim/Não)
-        // passam a responder mesmo quando o jogador ainda parece controlável para o port
-        extern int mod_tipo_controle(void); extern volatile int g_mod_mirando;
-        if (acoes >> PC_ACAO & 1) b |= mod_tipo_controle() ? B_CIR : B_CROSS;   // tipo 0: X; tipo 1: círculo
-        if (acoes >> PC_MENU & 1) b |= B_START;
-        if (acoes >> PC_MAPA & 1) b |= B_SELECT;
-        if (!g_shoulder_aim && !g_mod_mirando)
-        {   // o modo de ombro recebe WASD apenas como ações, sem a fila do direcional PS2
-            if (acoes >> PC_FRENTE & 1) b |= B_UP; if (acoes >> PC_TRAS & 1) b |= B_DOWN;
-            if (acoes >> PC_ESQ & 1) b |= B_LEFT;
-            if (acoes >> PC_DIR & 1) b |= B_RIGHT;
-        }
+        unsigned por_botao[PC_MOUSE_BUTTONS];
+        pc_bind_mouse(por_botao);
+        acoes = teclado;
+        for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
+            if (por_botao[i] && vk_seguro(VK_MOUSE_ESQ + i)) acoes |= por_botao[i];
     }
     // mouse buttons held across a change between game and menu count only after they are let go (aiming with
     // the right button while opening the inventory closed it again at once, and a shot became an X)
     if (g_mouse_trava && !g_mb_esq && !g_mb_dir && !g_mb_meio && !g_mb_lado) g_mouse_trava = 0;
+    // Options and its overlay keep a free pointer even when input is temporarily suspended.
+    const int cursor_opcoes = g_keybind_menu || (opt_nativa() && g_opt_n > 0) || opt_saindo();
+    if (cursor_opcoes)
+    {
+        g_menu_cursor = 1;
+        prende_mouse(0);
+    }
     {
         static unsigned dir_ant, esq_ant;
         const unsigned dir = g_mb_dir_toques, esq = g_mb_esq_toques;
@@ -1203,7 +1289,7 @@ static void poll_input(void)
             if (dir != dir_ant && !g_mouse_trava) g_pulso_tri = 3;
             }
         }
-        else { menu_mouse_fim(ativo); g_pulso_x = g_pulso_tri = 0; }
+        else { if (!cursor_opcoes) menu_mouse_fim(ativo); g_pulso_x = g_pulso_tri = 0; }
         dir_ant = dir; esq_ant = esq;
         {   // one wheel notch = one d-pad press (two reads down, two up)
             static int fase; static uint32_t bit;
@@ -1281,22 +1367,41 @@ static void poll_input(void)
     }
     {   // toques novos de cada ação (o jogo vê o "apertado" uma vez por toque, mesmo que mais curto que um quadro)
         static uint32_t ant;
+        const uint32_t novas = acoes & ~ant;
         for (int a = 0; a < PC_N; a++) if ((acoes >> a & 1) && !(ant >> a & 1)) __atomic_add_fetch(&g_pc_toques[a], 1, __ATOMIC_ACQ_REL);
+        if (ativo && jogo)
+        {
+            unsigned menu = 0;
+            if (novas >> PC_MENU & 1) menu |= PC_UI_START;
+            if (novas >> PC_MAPA & 1) menu |= PC_UI_MAP;
+            if (menu) __atomic_fetch_or(&g_pc_abre_menu, menu, __ATOMIC_ACQ_REL);
+        }
+        else __atomic_store_n(&g_pc_abre_menu, 0, __ATOMIC_RELEASE);
         ant = acoes;
     }
     g_pc_seg = acoes; g_pc_ativo = ativo && jogo;
     g_mouse_sens_pc = g_mouse_sens; g_mouse_inv_pc = g_mouse_inv;
 
-    // ---- 2. teclado nos menus do jogo ----
-    if (!jogo)
+    // The Windows keyboard goes to action words, never to the virtual controller.
+    uint32_t teclas_menu = 0;
+    static uint32_t menu_anterior;
+    if (ativo && !jogo)
     {
-        for (unsigned i = 0; i < sizeof g_teclas_menu / sizeof g_teclas_menu[0]; i++) if (TECLA(g_teclas_menu[i].vk)) b |= g_teclas_menu[i].bit;
-        // as teclas do launcher que fazem sentido nos menus: ação confirma, inventário/pausa é START, mapa é SELECT
-        static const struct { int i; uint32_t bit; } m[] = { { 6, B_CROSS }, { 7, B_CROSS }, { 8, B_START }, { 9, B_SELECT }, { 5, B_CIR } };
-        for (unsigned k = 0; k < sizeof m / sizeof m[0]; k++) { int vk = g_tecla_vk[m[k].i]; if (vk > 0 && vk < 0x100 && TECLA(vk)) b |= m[k].bit; }
-        for (unsigned i = 0; i < sizeof g_teclas_sistema / sizeof g_teclas_sistema[0]; i++) if (TECLA(g_teclas_sistema[i].vk)) b |= g_teclas_sistema[i].bit;
+        if ((teclado >> PC_FRENTE & 1) || pc_tecla(trava, VK_UP)) teclas_menu |= PC_UI_UP;
+        if ((teclado >> PC_TRAS & 1) || pc_tecla(trava, VK_DOWN)) teclas_menu |= PC_UI_DOWN;
+        if ((teclado >> PC_ESQ & 1) || pc_tecla(trava, VK_LEFT)) teclas_menu |= PC_UI_LEFT;
+        if ((teclado >> PC_DIR & 1) || pc_tecla(trava, VK_RIGHT)) teclas_menu |= PC_UI_RIGHT;
+        if ((teclado >> PC_ACAO & 1) || pc_tecla(trava, VK_RETURN)) teclas_menu |= PC_UI_CONFIRM;
+        if (pc_tecla(trava, VK_ESCAPE) || pc_tecla(trava, VK_BACK)) teclas_menu |= PC_UI_BACK;
+        if (((teclado >> PC_MENU & 1) && !pc_tecla(trava, VK_ESCAPE)) || pc_tecla(trava, VK_RETURN))
+            teclas_menu |= PC_UI_START;
+        if (teclado >> PC_MAPA & 1) teclas_menu |= PC_UI_MAP;
+        __atomic_fetch_or(&g_pc_menu_pressed, teclas_menu & ~menu_anterior, __ATOMIC_ACQ_REL);
     }
-    #undef TECLA
+    else __atomic_store_n(&g_pc_menu_pressed, 0, __ATOMIC_RELEASE);
+    menu_anterior = teclas_menu;
+    __atomic_store_n(&g_pc_menu_held, teclas_menu, __ATOMIC_RELEASE);
+    memset(g_pc_key_taps, 0, sizeof g_pc_key_taps);
 
     // ---- mouse: movimento vai inteiro para o jogo (mods.c decide: girar andando, mover a mira mirando) ----
     {
@@ -2340,6 +2445,7 @@ static void gl_scale_scene(int W, int H, int ox, int oy, int dw, int dh, const u
 
 static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint32_t* frame, int fw, int fh, GLuint src)
 {
+    const int keybinds = g_keybind_menu && g_imgui_ok;
     if (dw != W || dh != H) {
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -2357,7 +2463,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
     }
 
     if (g_capture_layers) capture_layer(ox,H-oy-dh,dw,dh,0);
-    draw_port_hud(ox,H-oy-dh,dw,dh);
+    if (!keybinds) draw_port_hud(ox,H-oy-dh,dw,dh);
     if (g_capture_layers) {
         if (g_port_hud && (g_hud_frames[g_lendo].flags & HUD_VISIBLE) && !g_menu && g_hud_tex)
             capture_layer(0,0,g_hud_width,g_hud_height,1);
@@ -2380,7 +2486,13 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
         glColor3f(0.93f, 0.94f, 0.96f); glRasterPos2i(x + pad + 1, y + pad / 2 + g_font_base); glCallLists(n, GL_UNSIGNED_BYTE, g_fps_txt);
         glColor3f(1, 1, 1);
     }
-    if (!g_menu && g_imgui_ok && titulo_nativo())
+    if (keybinds)
+    {
+        // Only this ImGui frame owns input while Keybinds is open.
+        glViewport(0, 0, W, H);
+        imgui_keybinds(W, H);
+    }
+    else if (!g_menu && g_imgui_ok && titulo_nativo())
     {   // the title's menus (the game's text is hidden in gs_gl.c), over the game image
         RECT cr;
         if (GetClientRect(g_wnd, &cr) && cr.right > 0 && cr.bottom > 0 && g_img_w > 0 && g_img_h > 0)
@@ -2450,9 +2562,9 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
             imgui_carga(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
         }
     }
-    if (!g_menu && g_imgui_ok) { extern void imgui_dev_overlay(int, int); glViewport(0, 0, W, H); imgui_dev_overlay(W, H); }   // dev mode overlay (menu_dev.inc)
+    if (!keybinds && !g_menu && g_imgui_ok) { extern void imgui_dev_overlay(int, int); glViewport(0, 0, W, H); imgui_dev_overlay(W, H); }   // dev mode overlay (menu_dev.inc)
     if (g_menu) { if (g_imgui_ok) { glViewport(0, 0, W, H); menu_imgui(W, H); } else if (g_font) menu_desenha_gl(W, H); }
-    else if (g_menu_cursor)
+    else if (!keybinds && g_menu_cursor)
     {   // the game's menus with the port's pointer: QUIT GAME in the bottom right corner, then the pointer
         if (g_imgui_ok) {
             POINT pt = { -1, -1 }; RECT cr;
@@ -2466,6 +2578,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
         }
     }
     if (ponteiro_proprio()) desenha_ponteiro(W, H);
+    if (g_imgui_ok) imgui_f1_overlay(W, H, g_menu || keybinds);
     if (g_capture_final) { g_capture_final = 0; capture_layer(0, 0, W, H, 0); }   // teste: imagem final com HUD, mira e menu
 }
 
@@ -2703,6 +2816,30 @@ static void menu_abre(int on)
     else { g_menu_fechou = GetTickCount(); if (GetForegroundWindow() == g_wnd) { if (g_menu_cursor) cursor_os(0); else prende_mouse(1); } else cursor_os(1); }
     InvalidateRect(g_wnd, 0, FALSE);
 }
+
+static void keybinds_abre(void)
+{
+    if (!g_imgui_ok || g_menu || g_keybind_menu) return;
+    g_keybind_menu = 1;
+    memset(g_pc_keys, 0, sizeof g_pc_keys);
+    memset(g_pc_key_taps, 0, sizeof g_pc_key_taps);
+    imgui_keybinds_reinicia();
+    prende_mouse(0);
+    InvalidateRect(g_wnd, 0, FALSE);
+}
+
+void menu_keybinds_fecha(void)
+{
+    g_keybind_menu = 0;
+    g_menu_cursor = 1;
+    // Consume the overlay's click before returning control to the underlying Options list.
+    g_menu_toques_ant = g_mb_esq_toques;
+    g_mouse_trava = g_mb_esq || g_mb_dir || g_mb_meio || g_mb_lado;
+    g_confirmou_t = 0;
+    prende_mouse(0);
+    imgui_keybinds_reinicia();
+    InvalidateRect(g_wnd, 0, FALSE);
+}
 // desenha o menu por cima da imagem (OpenGL)
 static void menu_desenha_gl(int W, int H)
 {
@@ -2753,13 +2890,64 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         InvalidateRect(h, 0, FALSE);
         return 0;
     }
+    const int tecla_down = m == WM_KEYDOWN || m == WM_SYSKEYDOWN;
+    const int tecla_up = m == WM_KEYUP || m == WM_SYSKEYUP;
+    if (m == WM_KILLFOCUS)
+    {
+        memset(g_pc_keys, 0, sizeof g_pc_keys);
+        memset(g_pc_key_taps, 0, sizeof g_pc_key_taps);
+    }
+    if (tecla_up && wp < 256) g_pc_keys[wp] = 0;
+    if (g_keybind_menu)
+    {
+        if (tecla_down && !(lp & (1L << 30)))
+        {
+            if (imgui_keybinds_tecla((unsigned)wp)) return 0;
+            if (wp == VK_ESCAPE) { menu_keybinds_fecha(); return 0; }
+        }
+        if (tecla_down || tecla_up || m == WM_CHAR || m == WM_KILLFOCUS || m == WM_SETFOCUS || m == WM_MOUSELEAVE ||
+            (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST))
+        {
+            imgui_keybinds_wndproc(h, m, (unsigned long long)wp, (long long)lp);
+            InvalidateRect(h, 0, FALSE);
+            if (m != WM_KILLFOCUS && m != WM_SETFOCUS) return 0;
+        }
+    }
+    if (m == WM_KEYDOWN)
+    {
+        const int atalho = g_imgui_ok ? imgui_f1_usa_tecla((unsigned)wp, g_menu) :
+                           ((int)wp == g_vk_menu_port || wp == VK_F1);
+        if (atalho)
+        {
+            if (!(lp & (1L << 30))) menu_abre(!g_menu);
+            return 0;
+        }
+    }
     if (g_menu && g_imgui_ok)
     {   // menu aberto: teclado e mouse vão para o menu (o jogo não recebe nada)
-        if (m == WM_KEYDOWN && (wp == VK_F1 || (int)wp == g_vk_menu_port || wp == VK_ESCAPE)) { menu_abre(0); InvalidateRect(h, 0, FALSE); return 0; }
+        if (m == WM_KEYDOWN && wp == VK_ESCAPE) { menu_abre(0); InvalidateRect(h, 0, FALSE); return 0; }
         if (m == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }   // the menu draws its own pointer
         int usou = imgui_wndproc(h, m, (unsigned long long)wp, (long long)lp);
         if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) { InvalidateRect(h, 0, FALSE); if (m != WM_KEYDOWN || wp != VK_F11) return 0; }
         if (usou) return 1;
+    }
+    if (!g_menu && tecla_down && !(lp & (1L << 30)))
+    {
+        if (wp == 'O' && titulo_nativo() && g_titulo_estado == 17 && g_titulo_pronto)
+        {
+            __atomic_store_n(&g_titulo_cmd, TITULO_OPTIONS << 8, __ATOMIC_RELEASE);
+            return 0;
+        }
+        if (wp == VK_TAB && opt_nativa() && g_titulo_estado == 26 && g_opt_tela == 0)
+        {
+            keybinds_abre();
+            return 0;
+        }
+    }
+    if (tecla_down && wp < 256 && !g_menu)
+    {
+        if (!g_pc_keys[wp] && !(lp & (1L << 30))) g_pc_key_taps[wp] = 1;
+        g_pc_keys[wp] = 1;
     }
     switch (m)
     {
@@ -2837,7 +3025,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
                 ax = x; ay = y;
             }
             if (ri.data.mouse.usButtonFlags) mouse_botoes(ri.data.mouse.usButtonFlags);
-            if ((ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && !g_menu)   // the wheel in the game's menus: up/down
+            if ((ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && !g_menu && !g_keybind_menu)   // the wheel in the game's menus: up/down
                 InterlockedAdd(&g_roda, (SHORT)ri.data.mouse.usButtonData > 0 ? 1 : -1);
         }
         break;
@@ -2892,7 +3080,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             audio_f9_record(g_dump_req_path);
             gs_dump_pedir(8); fprintf(stderr, "[gsdump] F9: gravando 8 quadros em %s\n", g_dump_req_path); return 0;
         }
-        if ((int)wp == g_vk_menu_port || wp == VK_F1) { menu_abre(!g_menu); return 0; }
         if (g_menu)
         {   // teclas do menu (o jogo não recebe nada enquanto ele está aberto)
             if (wp == VK_ESCAPE) menu_abre(0);
@@ -3328,9 +3515,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     InitializeCriticalSection(&g_lock);
     g_frame = (uint32_t*)calloc(1024 * 1024, 4);
     for (int k = 0; k < 3; k++) g_bufq[k] = (uint32_t*)calloc(BUFQ_PX, 4);
-    WNDCLASSA wc = { 0 }; wc.lpfnWndProc = wndproc; wc.hInstance = inst; wc.lpszClassName = "rda_jogo"; wc.hCursor = NULL;   // set per WM_SETCURSOR: the port's own pointer in menus, the arrow elsewhere
-    wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1));
-    RegisterClassA(&wc);
+    WNDCLASSEXA wc = { 0 };
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = wndproc;
+    wc.hInstance = inst;
+    wc.lpszClassName = "rda_jogo";
+    // The cursor is set per WM_SETCURSOR. The shell and title bar use the two icon sizes below.
+    wc.hIcon = LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+                         GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED);
+    wc.hIconSm = LoadImageA(inst, MAKEINTRESOURCEA(1), IMAGE_ICON,
+                           GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    RegisterClassExA(&wc);
     RECT r = { 0, 0, 1280, g_ws ? 720 : 960 }; AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     // RDA_TESTE_FUNDO=1 (scripted tests): the window opens off screen and never takes the focus,
     // so a test can run while the game is being played
@@ -3345,6 +3540,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f);
     if (g_fs == 2) { g_fs = 0; tela_cheia(g_wnd, 1); }   // tela_cheia=1 no rda.ini
     gl_init(g_wnd);
+    if (g_imgui_ok) imgui_f1_inicia_prefs(g_root, g_vk_menu_port, g_tecla_nome[11]);
+    pc_bind_carrega();
     g_port_hud = g_gl_ok && gl_load_framebuffers() && g_imgui_ok && !g_classico;   // (classic: the game's HUD and menus)
     if (g_gl_ok) {
         // RDA_TESTE_JANELA_FILHA=1 skips the main window to exercise the fallback
@@ -3366,6 +3563,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     for (;;)
     {
         while (PeekMessage(&m, 0, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) { exit_code = (int)m.wParam; goto out; } TranslateMessage(&m); DispatchMessage(&m); }
+        if (__atomic_exchange_n(&g_opt_keybinds_pedido, 0, __ATOMIC_ACQ_REL)) keybinds_abre();
         poll_input();
         cursor_garante();
         if (g_dx_redraw && g_dx_output && !IsIconic(g_wnd) && output_ready()) {
