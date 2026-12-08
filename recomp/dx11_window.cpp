@@ -79,7 +79,11 @@ bool load_gl(Proc& dst, const char* name)
 bool create_shaders()
 {
     HMODULE dll = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!dll) return false;
+    if (!dll) dll = LoadLibraryW(L"d3dcompiler_47.dll");   // trimmed Windows builds: a copy next to the game
+    if (!dll) {
+        std::fprintf(stderr, "[dx11] d3dcompiler_47.dll not found (error %lu)\n", GetLastError());
+        return false;
+    }
     const auto compile = reinterpret_cast<pD3DCompile>(GetProcAddress(dll, "D3DCompile"));
     bool ok = false;
     {
@@ -90,7 +94,8 @@ bool create_shaders()
             "PS", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, error.ReleaseAndGetAddressOf());
         if (SUCCEEDED(hr)) hr = d.device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &d.vs);
         if (SUCCEEDED(hr)) hr = d.device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &d.ps);
-        if (FAILED(hr) && error) std::fprintf(stderr, "[dx11] %s\n", static_cast<const char*>(error->GetBufferPointer()));
+        if (FAILED(hr)) std::fprintf(stderr, "[dx11] output shaders failed, hr 0x%08lx %s\n", static_cast<unsigned long>(hr),
+            error ? static_cast<const char*>(error->GetBufferPointer()) : "");
         ok = SUCCEEDED(hr);
     }
     FreeLibrary(dll);
@@ -98,7 +103,10 @@ bool create_shaders()
     cb.ByteWidth = sizeof(Output);
     cb.Usage = D3D11_USAGE_DEFAULT;
     cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    return ok && SUCCEEDED(d.device->CreateBuffer(&cb, nullptr, &d.constants));
+    if (!ok) return false;
+    const HRESULT hr = d.device->CreateBuffer(&cb, nullptr, &d.constants);
+    if (FAILED(hr)) std::fprintf(stderr, "[dx11] CreateBuffer failed, hr 0x%08lx\n", static_cast<unsigned long>(hr));
+    return SUCCEEDED(hr);
 }
 
 bool create_swapchain(HWND window)
@@ -106,13 +114,22 @@ bool create_swapchain(HWND window)
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         levels, ARRAYSIZE(levels), D3D11_SDK_VERSION, &d.device, nullptr, &d.context);
-    if (FAILED(hr)) return false;
+    if (hr == E_INVALIDARG)   // runtimes without feature level 11_1
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            levels + 1, 1, D3D11_SDK_VERSION, &d.device, nullptr, &d.context);
+    if (FAILED(hr)) {
+        std::fprintf(stderr, "[dx11] D3D11CreateDevice failed, hr 0x%08lx\n", static_cast<unsigned long>(hr));
+        return false;
+    }
 
     ComPtr<IDXGIDevice1> device;
     ComPtr<IDXGIAdapter> adapter;
     ComPtr<IDXGIFactory2> factory;
     if (FAILED(d.device.As(&device)) || FAILED(device->GetAdapter(&adapter)) ||
-        FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return false;
+        FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        std::fprintf(stderr, "[dx11] no DXGI 1.2 factory for the device\n");
+        return false;
+    }
 
     ComPtr<IDXGIFactory5> check;
     BOOL tearing = FALSE;
@@ -127,14 +144,20 @@ bool create_swapchain(HWND window)
     desc.BufferCount = 2;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = d.flags | DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    if (SUCCEEDED(factory->CreateSwapChainForHwnd(d.device.Get(), window, &desc, nullptr, nullptr, &d.swapchain))) {
+    hr = factory->CreateSwapChainForHwnd(d.device.Get(), window, &desc, nullptr, nullptr, &d.swapchain);
+    if (SUCCEEDED(hr)) {
         d.flags = desc.Flags;
         ComPtr<IDXGISwapChain2> paced;
         if (SUCCEEDED(d.swapchain.As(&paced)) && SUCCEEDED(paced->SetMaximumFrameLatency(1)))
             d.frame_latency = paced->GetFrameLatencyWaitableObject();
     } else {
+        std::fprintf(stderr, "[dx11] waitable swap chain failed, hr 0x%08lx; trying a plain one\n", static_cast<unsigned long>(hr));
         desc.Flags = d.flags;
-        if (FAILED(factory->CreateSwapChainForHwnd(d.device.Get(), window, &desc, nullptr, nullptr, &d.swapchain))) return false;
+        hr = factory->CreateSwapChainForHwnd(d.device.Get(), window, &desc, nullptr, nullptr, &d.swapchain);
+        if (FAILED(hr)) {
+            std::fprintf(stderr, "[dx11] CreateSwapChainForHwnd failed, hr 0x%08lx\n", static_cast<unsigned long>(hr));
+            return false;
+        }
         device->SetMaximumFrameLatency(1);
     }
     factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
@@ -232,7 +255,11 @@ int dx11_init(HWND window)
 {
     if (!load_gl(gen_fbo, "glGenFramebuffers") || !load_gl(delete_fbo, "glDeleteFramebuffers") ||
         !load_gl(bind_fbo, "glBindFramebuffer") || !load_gl(attach_fbo, "glFramebufferTexture2D") ||
-        !load_gl(check_fbo, "glCheckFramebufferStatus") || !create_swapchain(window) || !create_shaders()) {
+        !load_gl(check_fbo, "glCheckFramebufferStatus")) {
+        std::fprintf(stderr, "[dx11] OpenGL framebuffer functions are missing\n");
+        return 0;
+    }
+    if (!create_swapchain(window) || !create_shaders()) {
         dx11_shutdown();
         return 0;
     }

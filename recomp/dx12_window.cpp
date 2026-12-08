@@ -60,7 +60,10 @@ bool load_interop()
 {
     const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
     if (!extensions || !std::strstr(extensions, "GL_EXT_memory_object_win32") ||
-        !std::strstr(extensions, "GL_EXT_semaphore_win32")) return false;
+        !std::strstr(extensions, "GL_EXT_semaphore_win32")) {
+        std::fprintf(stderr, "[dx12] the OpenGL driver has no GL_EXT_memory_object_win32/GL_EXT_semaphore_win32\n");
+        return false;
+    }
     return load(gl.gen_fbo, "glGenFramebuffers") && load(gl.delete_fbo, "glDeleteFramebuffers") &&
         load(gl.bind_fbo, "glBindFramebuffer") && load(gl.attach, "glFramebufferTexture2D") &&
         load(gl.check, "glCheckFramebufferStatus") && load(gl.gen_memory, "glCreateMemoryObjectsEXT") &&
@@ -125,7 +128,10 @@ bool create_pipeline()
     rd.pStaticSamplers = &sampler;
     const std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)> dll(
         LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32), FreeLibrary);
-    if (!dll) return false;
+    if (!dll) {
+        std::fprintf(stderr, "[dx12] d3dcompiler_47.dll not found (error %lu)\n", GetLastError());
+        return false;
+    }
     ComPtr<ID3DBlob> root, vs, ps, error;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &root, &error)) ||
         FAILED(d.device->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(), IID_PPV_ARGS(&d.root))))
@@ -137,7 +143,7 @@ bool create_pipeline()
             defines, nullptr, entry, profile, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, out, error.ReleaseAndGetAddressOf()));
     };
     const bool compiled = shader("VS", "vs_5_0", &vs) && shader("PS", "ps_5_0", &ps);
-    if (!compiled && error) std::fprintf(stderr, "[dx12] %s\n", static_cast<const char*>(error->GetBufferPointer()));
+    if (!compiled) std::fprintf(stderr, "[dx12] output shaders failed %s\n", error ? static_cast<const char*>(error->GetBufferPointer()) : "");
     if (!compiled) return false;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
     desc.pRootSignature = d.root.Get();
@@ -166,10 +172,17 @@ bool create_device(HWND window)
     if (!d.native) {
         LUID luid = {};
         gl.get_bytes(device_luid, reinterpret_cast<GLubyte*>(&luid));
-        if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) return false;
+        if (FAILED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter)))) {
+            std::fprintf(stderr, "[dx12] no DXGI adapter matches the OpenGL device\n");
+            return false;
+        }
     }
 #endif
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d.device)))) return false;
+    const HRESULT made = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&d.device));
+    if (FAILED(made)) {
+        std::fprintf(stderr, "[dx12] D3D12CreateDevice failed, hr 0x%08lx\n", static_cast<unsigned long>(made));
+        return false;
+    }
     const D3D12_COMMAND_QUEUE_DESC queue = {};
     if (FAILED(d.device->CreateCommandQueue(&queue, IID_PPV_ARGS(&d.queue))) ||
         FAILED(d.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&d.idle)))) return false;
@@ -193,8 +206,12 @@ bool create_device(HWND window)
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = d.flags;
     ComPtr<IDXGISwapChain1> swap;
-    if (FAILED(factory->CreateSwapChainForHwnd(d.queue.Get(), window, &desc, nullptr, nullptr, &swap)) ||
-        FAILED(swap.As(&d.swap)) || FAILED(d.swap->SetMaximumFrameLatency(1))) return false;
+    const HRESULT chain = factory->CreateSwapChainForHwnd(d.queue.Get(), window, &desc, nullptr, nullptr, &swap);
+    if (FAILED(chain)) {
+        std::fprintf(stderr, "[dx12] CreateSwapChainForHwnd failed, hr 0x%08lx\n", static_cast<unsigned long>(chain));
+        return false;
+    }
+    if (FAILED(swap.As(&d.swap)) || FAILED(d.swap->SetMaximumFrameLatency(1))) return false;
     factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
     d.latency = d.swap->GetFrameLatencyWaitableObject();
     return d.latency != nullptr;

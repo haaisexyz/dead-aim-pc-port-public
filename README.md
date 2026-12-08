@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.3.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.2-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.3.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.3-alpha)**
 
-> **⚠️ ALPHA 1.3.2 — EXPECT BUGS**
+> **⚠️ ALPHA 1.3.3 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.3.2 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.3.3 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.3.2
+### Installing Alpha 1.3.3
 
-1. Download [**DeadAimPort-alpha-1.3.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.2-alpha/DeadAimPort-alpha-1.3.2.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.3.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.3-alpha/DeadAimPort-alpha-1.3.3.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,13 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in Alpha 1.3.3
+
+- **AMD Radeon: fixed "Could not initialize Direct3D output".** On AMD graphics the game could stop at start-up with this message, mostly with **Borderless fullscreen** on. The game's OpenGL renderer now works on a hidden window of its own, so the AMD driver no longer takes over the game window, and if Direct3D is still refused the game retries on a separate window before giving up.
+- **AMD Radeon: Direct3D 11 output.** Players reported the Direct3D 12 output closing the game on AMD cards, so on AMD the game now uses Direct3D 11 (same image and features). Other cards are unchanged.
+- **Clearer log when Direct3D fails:** `logs\rda_jogo.log` now names the exact step and error code.
+- Players on 1.1.0 or newer get this update from the launcher's **UPDATE NOW** button.
 
 ### What's new in Alpha 1.3.2
 
@@ -108,9 +115,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.3.2
+### Instalação da Alpha 1.3.3
 
-1. Baixe [**DeadAimPort-alpha-1.3.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.2-alpha/DeadAimPort-alpha-1.3.2.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.3.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.3-alpha/DeadAimPort-alpha-1.3.3.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -134,6 +141,13 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.3.3
+
+- **AMD Radeon: corrigido "Could not initialize Direct3D output".** Em placas AMD o jogo podia parar na abertura com essa mensagem, principalmente com **Tela cheia sem bordas** ligada. O renderizador OpenGL do jogo agora trabalha numa janela oculta só dele, então o driver da AMD não toma mais a janela do jogo, e se o Direct3D ainda for recusado o jogo tenta de novo numa janela separada antes de desistir.
+- **AMD Radeon: saída Direct3D 11.** Jogadores relataram que a saída Direct3D 12 fechava o jogo em placas AMD, então na AMD o jogo agora usa Direct3D 11 (mesma imagem e recursos). As outras placas não mudam.
+- **Log mais claro quando o Direct3D falha:** o `logs\rda_jogo.log` agora diz a etapa exata e o código de erro.
+- Quem está na 1.1.0 ou mais nova recebe esta atualização pelo botão **UPDATE NOW** do launcher.
 
 ### Novidades da Alpha 1.3.2
 

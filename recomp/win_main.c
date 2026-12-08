@@ -39,6 +39,7 @@ static int g_gl_ok;
 // turned off. g_classico is the mode in use (read once at start), g_classico_cfg the saved choice.
 int g_classico; static int g_classico_cfg;
 static struct { int crosshair, laser, modern, mira_moderna; } g_classico_guarda;
+static HWND g_wnd_saida;   // child window for the D3D swap chain when the driver refuses the OpenGL window
 static int g_use_dx12 = 1, g_dx_output, g_dx_sharpen, g_modern_look, g_cfg_rev;   // modern_look: pós-processamento da saída D3D
 static int g_dx_redraw;
 static GLuint g_output_fbo;
@@ -1421,8 +1422,21 @@ static HDC g_gldc; static HGLRC g_glrc, g_glrc_div; static GLuint g_tex, g_font;
 #endif
 static void gl_init(HWND h)
 {
+    HWND h_gl = h;
     if (getenv("RDA_SEM_GPU")) return;
-    g_gldc = GetDC(h);
+    // The OpenGL context lives on a hidden window of its own, never on the game window: OpenGL only
+    // draws into framebuffer objects, and Direct3D presents on the game window. A GL pixel format on a
+    // borderless window that covers the monitor made AMD drivers take the window as exclusive
+    // fullscreen, and DXGI then refused its swap chain ("Could not initialize Direct3D output").
+    // RDA_GL_NA_JANELA=1 restores the old behaviour (context on the game window).
+    if (!getenv("RDA_GL_NA_JANELA")) {
+        WNDCLASSA wc = { 0 }; wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(0); wc.lpszClassName = "rda_gl_contexto";
+        RegisterClassA(&wc);
+        HWND oculta = CreateWindowA("rda_gl_contexto", "", WS_POPUP, 0, 0, 1, 1, 0, 0, wc.hInstance, 0);
+        if (oculta) h_gl = oculta;
+        else fprintf(stderr, "[gpu] no hidden window for OpenGL (error %lu); using the game window\n", (unsigned long)GetLastError());
+    }
+    g_gldc = GetDC(h_gl);
     PIXELFORMATDESCRIPTOR pfd = { sizeof pfd, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32 };
     pfd.cDepthBits = 0; pfd.iLayerType = PFD_MAIN_PLANE;
     int pf = ChoosePixelFormat(g_gldc, &pfd);
@@ -2501,7 +2515,7 @@ static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const 
         }
         fprintf(stderr, "[dx12] output failed; switching to Direct3D 11 for this session\n");
         dx12_shutdown();
-        g_dx_output = dx11_init(g_wnd) ? 11 : 0;
+        g_dx_output = dx11_init(g_wnd_saida ? g_wnd_saida : g_wnd) ? 11 : 0;
     }
     if (g_dx_output == 11 && dx11_begin(W, H, &g_output_fbo)) {
         gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
@@ -2518,6 +2532,45 @@ static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const 
     }
     fprintf(stderr, "[gpu] Direct3D presentation failed\n");
     PostQuitMessage(1);
+}
+
+// Some drivers (seen on an AMD Radeon) refuse a DXGI swap chain on a window that already has an
+// OpenGL pixel format. The fallback presents on a child window that covers the client area, has no
+// pixel format and lets every mouse message through to the main window (g_wnd_saida).
+static LRESULT CALLBACK saida_proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_NCHITTEST) return HTTRANSPARENT;
+    if (m == WM_ERASEBKGND) return 1;
+    if (m == WM_PAINT) { ValidateRect(h, 0); InvalidateRect(GetParent(h), 0, FALSE); return 0; }
+    return DefWindowProcA(h, m, wp, lp);
+}
+static int saida_inicia(HWND alvo)
+{
+    // AMD's OpenGL driver advertises the D3D12 interop extensions, but players report the D3D12 output
+    // closing the game: on AMD the output is Direct3D 11 (RDA_DX12_AMD=1 tries D3D12 anyway).
+    const char* fab = (const char*)glGetString(GL_VENDOR);
+    const int amd = fab && (strstr(fab, "ATI") || strstr(fab, "AMD") || strstr(fab, "Advanced Micro"));
+    if (g_use_dx12 && amd && !getenv("RDA_DX12_AMD")) {
+        static int avisou; if (!avisou++) fprintf(stderr, "[dx12] AMD graphics: using Direct3D 11 output\n");
+    } else if (g_use_dx12) {
+        if (dx12_init(alvo)) return 12;
+        fprintf(stderr, "[dx12] initialization failed; using Direct3D 11\n");
+    }
+    return dx11_init(alvo) ? 11 : 0;
+}
+static int saida_inicia_filha(HINSTANCE inst)
+{
+    WNDCLASSA wc = { 0 }; wc.lpfnWndProc = saida_proc; wc.hInstance = inst; wc.lpszClassName = "rda_saida";
+    RegisterClassA(&wc);
+    RECT c; GetClientRect(g_wnd, &c);
+    g_wnd_saida = CreateWindowExA(WS_EX_NOPARENTNOTIFY, "rda_saida", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                                  0, 0, c.right > 0 ? c.right : 1, c.bottom > 0 ? c.bottom : 1, g_wnd, 0, inst, 0);
+    if (!g_wnd_saida) { fprintf(stderr, "[gpu] could not create the output child window (error %lu)\n", (unsigned long)GetLastError()); return 0; }
+    SetWindowLongPtrA(g_wnd, GWL_STYLE, GetWindowLongPtrA(g_wnd, GWL_STYLE) | WS_CLIPCHILDREN);
+    const int r = saida_inicia(g_wnd_saida);
+    if (r) fprintf(stderr, "[gpu] Direct3D presents on a child window (the driver refused the OpenGL window)\n");
+    else { DestroyWindow(g_wnd_saida); g_wnd_saida = 0; }
+    return r;
 }
 
 static int output_ready(void)
@@ -2804,7 +2857,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: if (!g_mouse_preso && !ponteiro_proprio()) prende_mouse(1); break;   // (a click with the pointer up is a menu click)
     case WM_MOUSEMOVE: if (g_menu_cursor) InvalidateRect(h, 0, FALSE); break;   // the pointer follows the mouse between game frames
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(ponteiro_proprio() || g_mouse_preso ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
-    case WM_SIZE: case WM_MOVE: if (g_mouse_preso) { prende_mouse(0); prende_mouse(1); } break;
+    case WM_SIZE: case WM_MOVE:
+        if (m == WM_SIZE && g_wnd_saida && LOWORD(lp) && HIWORD(lp)) SetWindowPos(g_wnd_saida, 0, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER | SWP_NOACTIVATE);
+        if (g_mouse_preso) { prende_mouse(0); prende_mouse(1); }
+        break;
     case WM_KEYDOWN:
         if (wp == VK_F10) { prende_mouse(!g_mouse_preso); return 0; }
         if (wp == VK_F8 && !(lp & (1L << 30))) { g_capture_layers=1; InvalidateRect(h,0,FALSE); return 0; }
@@ -3291,12 +3347,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     gl_init(g_wnd);
     g_port_hud = g_gl_ok && gl_load_framebuffers() && g_imgui_ok && !g_classico;   // (classic: the game's HUD and menus)
     if (g_gl_ok) {
-        if (g_use_dx12 && dx12_init(g_wnd)) g_dx_output = 12;
-        else {
-            if (g_use_dx12) fprintf(stderr, "[dx12] initialization failed; using Direct3D 11\n");
-            if (dx11_init(g_wnd)) g_dx_output = 11;
-        }
-    }
+        // RDA_TESTE_JANELA_FILHA=1 skips the main window to exercise the fallback
+        if (!getenv("RDA_TESTE_JANELA_FILHA")) g_dx_output = saida_inicia(g_wnd);
+        if (!g_dx_output && !getenv("RDA_SEM_JANELA_FILHA")) g_dx_output = saida_inicia_filha(inst);
+    } else fprintf(stderr, "[gpu] no OpenGL context, so no Direct3D output\n");
     if (!g_dx_output) {
         MessageBoxW(g_wnd, L"Could not initialize Direct3D output. Check logs\\rda_jogo.log.", L"Resident Evil: Dead Aim", MB_ICONERROR);
         return 1;
