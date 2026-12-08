@@ -52,6 +52,7 @@ static int shoulder_strafe_dir, shoulder_walk_dir;
 static float shoulder_stick_x, shoulder_stick_z, shoulder_stick_m;
 static float stick_rdf(uint32_t a) { const uint32_t u = rd32(a); float f; memcpy(&f, &u, 4); return f; }
 float g_stick_sens = 1.0f; int g_stick_inv = 0, g_stick_camera = 1;   // right stick camera speed / invert, left stick mode (rda.ini)
+int g_stick_mira = 1;   // classic camera: the right stick moves the crosshair while aiming (rda.ini stick_mira=)
 
 uint32_t mod_laser_point(void) { return __atomic_load_n(&g_laser_point, __ATOMIC_RELAXED); }
 
@@ -565,9 +566,26 @@ static void mod_mira(uint32_t obj)
     g_aim_update = g_vsync_count;
     if (!g_mod_mirando) { g_resto_x = g_resto_y = 0; return; }   // andando: o mouse é do giro (mod_antes_comandos)
     int dx = __atomic_exchange_n(&g_pc_mdx, 0, __ATOMIC_ACQ_REL), dy = __atomic_exchange_n(&g_pc_mdy, 0, __ATOMIC_ACQ_REL);
-    if (!g_pc_ativo) return;
+    // Right stick (2026-12-07, a player on Steam: "the crosshair doesn't move, only the camera does"): with the
+    // classic camera the right stick moves the crosshair on screen, like the mouse; the game does not see the stick
+    // while aiming (iop_hle.c pad_write_frame, mod_stick_da_mira), so it does not turn the view as well.
+    float sx = 0, sy = 0;
+    if (g_stick_mira)
+    {
+        extern volatile int g_host_rx, g_host_ry;
+        float rx = (g_host_rx - 128) / 127.0f, ry = (g_host_ry - 128) / 127.0f;
+        rx = fabsf(rx) > 0.10f ? copysignf((fabsf(rx) - 0.10f) / 0.90f, rx) : 0;
+        ry = fabsf(ry) > 0.10f ? copysignf((fabsf(ry) - 0.10f) / 0.90f, ry) : 0;
+        // a curve: small tilts place the crosshair finely, a full tilt crosses the screen in about a second
+        const float v = 10.0f * g_stick_sens;   // PS2 pixels per frame at full tilt
+        sx = rx * fabsf(rx) * v; sy = ry * fabsf(ry) * v * (g_stick_inv ? -1 : 1);
+    }
+    {   static int lg = -1; if (lg < 0) lg = getenv("RDA_MIRA_LOG") != NULL; extern volatile int g_host_rx, g_host_ry;
+        if (lg && g_vsync_count % 10 == 0) fprintf(stderr, "[mira] v%lu stick %d %d -> x %d y %d borda %.0f yaw %.3f\n", g_vsync_count, g_host_rx, g_host_ry, (int)rd32(obj + 856), (int)rd32(obj + 860), g_borda, ok_end(g_jogador) ? stick_rdf(g_jogador + 100) : 0.f); }
+    if (!g_pc_ativo && !sx && !sy) return;
+    if (!g_pc_ativo) dx = dy = 0;
     float k = 0.5f * g_mira_sens * g_mouse_sens_pc;   // 0,5 pixel do PS2 por contagem com sensibilidade 1
-    float vx = dx * k, vy = (g_mouse_inv_pc ? -dy : dy) * k;
+    float vx = dx * k + sx, vy = (g_mouse_inv_pc ? -dy : dy) * k + sy;
     if (g_mouse_suave)
     {   // suavização (opção do launcher): o movimento entra aos poucos nos quadros seguintes, sem se perder
         static float pend_x, pend_y; float a = g_mouse_suave == 2 ? 0.6f : 0.35f;   // fração que fica para depois
@@ -584,6 +602,9 @@ static void mod_mira(uint32_t obj)
     if (y < 0) y = 0; if (y > 479) y = 479;
     wr32(obj + 856, (uint32_t)x); wr32(obj + 860, (uint32_t)y);
 }
+
+// the right stick is the crosshair's now: the game reads it centred (iop_hle.c pad_write_frame)
+int mod_stick_da_mira(void) { return g_stick_mira && !g_shoulder_aim && g_mod_mirando && ok_end(g_jogador) && rd32(g_jogador + 5208) == 1; }
 
 static int g_move_speed = 100;
 
@@ -1462,7 +1483,10 @@ static const uint32_t shoulder_hooks[] = { 0x001D6F30, 0x0022FCB4, 0x00187D90, 0
                                            0x00227614, 0x00227754, 0x00228184, 0x002283AC, 0x002285E0 };
 void mods_inicia(void)
 {
-    for (unsigned i = 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
+    // classic mode (win_main.c g_classico): the first ten hooks are the port's own screens (map and file viewers, the
+    // inventory, OPTION, Load/Save Games, the title, GET ITEM); without them the game draws and runs its own menus
+    extern int g_classico;
+    for (unsigned i = g_classico ? 10 : 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
     if (g_shoulder_aim)
         for (unsigned i = 0; i < sizeof shoulder_hooks / sizeof shoulder_hooks[0]; ++i)
             g_cov[(shoulder_hooks[i] >> 2) & 0xFFFFF] = 2;

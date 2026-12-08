@@ -635,7 +635,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "alpha 1.2.0";
+    const string Version = "alpha 1.3.0";
 #endif
     float k = 1f;
 
@@ -674,7 +674,7 @@ class LauncherForm : Form
     static readonly Pkg Rabbitizer = new Pkg("rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", "https://files.pythonhosted.org/packages/25/fa/56eb68dbd6414590d0c0e843e3fd6eac1c1d9b6ad1b1f8a78e4d82b0cd0f/rabbitizer-1.16.2-cp34-abi3-win_amd64.whl", 125350, "3066c0484b9ea458a5b446ca41cf42b9ee9163f602a7796b699037f2aa9a8524");
     static readonly Pkg Elftools = new Pkg("pyelftools-0.33-py3-none-any.whl", "https://files.pythonhosted.org/packages/46/2a/f9697576603dae937727827505a6126a066affb227034e77e6f9068910da/pyelftools-0.33-py3-none-any.whl", 201178, "f215ad5f47d3f1373a21496a6c9e0707c622840d0622f23ff7ce08678b020036");
     static readonly Pkg MinGW = new Pkg("winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip", "https://github.com/brechtsanders/winlibs_mingw/releases/download/16.2.0posix-23.1.3-14.0.0-ucrt-r3/winlibs-x86_64-posix-seh-gcc-16.2.0-mingw-w64ucrt-14.0.0-r3.zip", 276414382, "3c69305081e4a647144339a936244fcf7d3d9e558319e1ad7be2cd2886d4b6a1");
-    bool checking, dragOver, fullscreen, wide, hdTextures, shoulderCamera;
+    bool checking, dragOver, fullscreen, wide, hdTextures, shoulderCamera, classicMode;
     bool dx12Output, outputSharpen;
     float stampAt = -10;           // time the current stamp landed (for the thump)
     string stampKey = "";
@@ -717,6 +717,7 @@ class LauncherForm : Form
         wide = Ini.Get(root, "widescreen") != "0";
         hdTextures = Ini.Get(root, "texturas_hd") != "0";
         shoulderCamera = Ini.Get(root, "camera_ombro") != "0";   // (on by default)
+        classicMode = Ini.Get(root, "modo_classico") == "1";      // the game as on the PS2: its own menus, HUD, crosshair, cameras
         dx12Output = Ini.Get(root, "graphics_api") != "d3d11";
         outputSharpen = Ini.Get(root, "dx11_sharpen") == "1";
         string saved = Ini.Get(root, "disc");
@@ -1136,6 +1137,7 @@ class LauncherForm : Form
         v["widescreen"] = wide ? "1" : "0";
         v["texturas_hd"] = hdTextures ? "1" : "0";
         v["camera_ombro"] = shoulderCamera ? "1" : "0";
+        v["modo_classico"] = classicMode ? "1" : "0";
         v["graphics_api"] = dx12Output ? "d3d12" : "d3d11";
         v["dx11_sharpen"] = outputSharpen ? "1" : "0";
         try { Ini.Set(root, v); } catch (Exception e) { problem = "Could not save settings: " + e.Message; }
@@ -1196,7 +1198,8 @@ class LauncherForm : Form
             case "full": fullscreen = !fullscreen; Save(); break;
             case "wide": wide = !wide; Save(); break;
             case "hd": hdTextures = !hdTextures; Save(); break;
-            case "shoulder": shoulderCamera = !shoulderCamera; Save(); break;
+            case "shoulder": if (!classicMode) { shoulderCamera = !shoulderCamera; Save(); } break;
+            case "classic": classicMode = !classicMode; Save(); break;
             case "dx12": dx12Output = true; Save(); break;
             case "dx11": dx12Output = false; Save(); break;
             case "outputsharp": outputSharpen = !outputSharpen; Save(); break;
@@ -1492,7 +1495,8 @@ class LauncherForm : Form
         Check(g, "full", "Borderless fullscreen", fullscreen, x, py);
         Check(g, "wide", "Widescreen 16:9", wide, x + cw, py);
         Check(g, "hd", "HD textures", hdTextures, x + cw * 2, py);
-        Check(g, "shoulder", "Shoulder camera", shoulderCamera, x, py + 24);
+        Check(g, "shoulder", "Shoulder camera", shoulderCamera && !classicMode, x, py + 24);
+        Check(g, "classic", "Classic mode (PS2)", classicMode, x + cw * 2, py + 24);
         Check(g, "outputsharp", "Output sharpening", outputSharpen, x + cw, py + 24);
         using (var f = F(Label, 11)) using (var b = new SolidBrush(InkSoft)) Spaced(g, "RENDERER", f, b, x, py + 51, 1.8f);
         Radio(g, "dx12", "Direct3D 12", dx12Output, x + cw, py + 48);
@@ -1507,6 +1511,8 @@ class LauncherForm : Form
         else if (Ready && preparing) s = (updatedFrom != null ? "Updated to " + Version + ". " : "") + prepNote;
         else if (updatedFrom != null && CanBoard) { s = "Updated from " + updatedFrom + " to " + Version + ". Ready to board."; c = Color.FromArgb(150, 210, 150); }
         else if (iso == null && !checking) s = "Select your own disc image, or drop the .iso file on the pass.";
+        else if (CanBoard && hover == "classic") s = "Classic mode: the original menus, HUD, crosshair, cameras and aiming, as on the PS2.";
+        else if (CanBoard && classicMode) s = "Classic mode is on: the game's original menus, HUD and cameras. Press F1 in game for options.";
         else if (CanBoard) s = "Settings are saved automatically. Press F1 in game for the full options menu.";
         else if (Ready && prepError == null) s = "Preparation builds from your disc and may download up to 290 MB of build tools.";
         if (string.IsNullOrEmpty(s)) return;

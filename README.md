@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.2.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.2.0-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.3.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.0-alpha)**
 
-> **⚠️ ALPHA 1.2.0 — EXPECT BUGS**
+> **⚠️ ALPHA 1.3.0 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.2.0 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.3.0 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.2.0
+### Installing Alpha 1.3.0
 
-1. Download [**DeadAimPort-alpha-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0-alpha/DeadAimPort-alpha-1.2.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.3.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.0-alpha/DeadAimPort-alpha-1.3.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,13 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in Alpha 1.3.0
+
+- **Installation no longer seems to freeze at 93%.** At "Compiling (57 of 58)" the launcher was building one huge last file (the translated vector-unit code), which alone took several minutes and over 2 GB of memory, with nothing moving on screen. It is now split into parts that compile in parallel, and the number of compilers running at once follows your free memory. A clean build now takes about a minute and a half on a fast PC.
+- **New Classic mode (PS2)**: tick **Classic mode (PS2)** in the launcher, or turn it on in **F1 → Gameplay**, to play the game as it was on the PS2: its own menus, HUD, crosshair, fixed cameras and aiming, with no modern post-processing. Your modern settings are kept and come back when you turn it off.
+- **Controller fixes:** with the original camera the **right stick now moves the crosshair** across the screen, like the mouse (before, pushing it sideways turned Bruce); held against the edge it turns him. **DualShock 4, DualSense and other DirectInput controllers** now work on their own, without Steam Input.
+- Players on 1.1.0 or newer get this update from the launcher's **UPDATE NOW** button.
 
 ### What's new in Alpha 1.2.0
 
@@ -90,9 +97,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.2.0
+### Instalação da Alpha 1.3.0
 
-1. Baixe [**DeadAimPort-alpha-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0-alpha/DeadAimPort-alpha-1.2.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.3.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.0-alpha/DeadAimPort-alpha-1.3.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -116,6 +123,13 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.3.0
+
+- **A instalação não parece mais travar em 93%.** Em "Compiling (57 of 58)" o launcher compilava um último arquivo enorme (o código traduzido das unidades de vetor), que sozinho levava vários minutos e mais de 2 GB de memória, sem nada mexer na tela. Agora ele é dividido em partes que compilam em paralelo, e o número de compiladores ao mesmo tempo segue a memória livre. O build limpo leva cerca de um minuto e meio num PC rápido.
+- **Novo Modo clássico (PS2)**: marque **Classic mode (PS2)** no launcher, ou ligue em **F1 → Gameplay**, para jogar como no PS2: menus, HUD, mira, câmeras fixas e mira originais do jogo, sem o pós-processamento moderno. Suas configurações modernas ficam guardadas e voltam ao desligar.
+- **Controles corrigidos:** na câmera original o **analógico direito agora move a mira** pela tela, como o mouse (antes, para os lados ele girava o Bruce); encostado na borda, gira o Bruce. **DualShock 4, DualSense e outros controles DirectInput** funcionam sozinhos, sem o Steam Input.
+- Quem está na 1.1.0 ou mais nova recebe esta atualização pelo botão **UPDATE NOW** do launcher.
 
 ### Novidades da Alpha 1.2.0
 

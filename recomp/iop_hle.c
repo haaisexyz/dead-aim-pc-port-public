@@ -94,7 +94,9 @@ static void pad_write_frame(uint32_t f, int connected)
         uint16_t b = (uint16_t)~g_host_pad;            // no PS2, 0 = apertado
         wr8(f + 0, 0x00); wr8(f + 1, 0x73);             // modo analógico (DualShock)
         wr8(f + 2, b & 0xFF); wr8(f + 3, b >> 8);
-        wr8(f + 4, (uint8_t)g_host_rx); wr8(f + 5, (uint8_t)g_host_ry); wr8(f + 6, (uint8_t)g_host_lx); wr8(f + 7, (uint8_t)g_host_ly);
+        extern int mod_stick_da_mira(void);
+        const int rc = mod_stick_da_mira();             // aiming with the classic camera: the right stick moves the crosshair (mods.c)
+        wr8(f + 4, rc ? 128 : (uint8_t)g_host_rx); wr8(f + 5, rc ? 128 : (uint8_t)g_host_ry); wr8(f + 6, (uint8_t)g_host_lx); wr8(f + 7, (uint8_t)g_host_ly);
         wr32(f + 0x60, 8);                              // tamanho dos dados
         wr16(f + 0x50, 0x41); wr16(f + 0x52, 0x73);     // modos: digital, analógico
         wr8(f + 0x64, 1); wr8(f + 0x65, 0x73); wr8(f + 0x68, 2); wr8(f + 0x69, 1);

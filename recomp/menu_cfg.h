@@ -22,6 +22,8 @@ typedef struct
     int *vol_musica, *vol_efeitos;   // volume da música e dos efeitos/ambiente (0..100), sob o geral
     int *mouse_separado, *mira_moderna, *mouse_girar; float* mira_sens;   // mira pelo mouse (mods.c)
     float* stick_sens; int *stick_inv, *stick_camera;   // controle: câmera do analógico direito, analógico esquerdo relativo à câmera
+    int *stick_mira;                 // câmera clássica: o analógico direito move a mira
+    int *classico; int classico_ativo;   // modo clássico (menus, HUD, mira e câmera originais; vale ao reiniciar)
     const char* const* bot_nomes; int n_bot;
     // estado (só leitura)
     int aa_ok, W, H, fw, fh, n_trab; float fps; const char* gpu; const char* output;

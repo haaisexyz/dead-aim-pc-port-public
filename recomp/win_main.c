@@ -3,6 +3,7 @@
 // e mostra cada quadro do GS na janela, escalado. Port nativo do Dead Aim por haaisexyz.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <mmsystem.h>   // joyGetPosEx (the launcher's build does not force it in like build_local.sh does)
 #include <xinput.h>
 #include <commdlg.h>
 #include <GL/gl.h>
@@ -32,6 +33,12 @@ static int g_fw = 640, g_fh = 448, g_new;
 static uint32_t* g_bufq[3]; static int g_bw[3] = { 640, 640, 640 }, g_bh[3] = { 448, 448, 448 };
 static GLuint g_btex[3];   // imagem na placa (renderizador gsgl, sem cópia); 0 = está em g_bufq
 static int g_gl_ok;
+// Classic mode (rda.ini modo_classico=1, launcher "Classic mode", F1): the game as on the PS2: its own menus (the port's
+// screens off: mods.c mods_inicia leaves their hooks out), its HUD and crosshair, fixed cameras, the original aiming
+// and no modern post-process. The player's own values of those settings stay in rda.ini (salva_config) for when it is
+// turned off. g_classico is the mode in use (read once at start), g_classico_cfg the saved choice.
+int g_classico; static int g_classico_cfg;
+static struct { int crosshair, laser, modern, mira_moderna; } g_classico_guarda;
 static int g_use_dx12 = 1, g_dx_output, g_dx_sharpen, g_modern_look, g_cfg_rev;   // modern_look: pós-processamento da saída D3D
 static int g_dx_redraw;
 static GLuint g_output_fbo;
@@ -232,12 +239,98 @@ static HMODULE carrega_xinput(void)
     return NULL;
 }
 
+// ---- Controllers that are not XInput (2026-12-07: "the game doesn't support a controller"): DualShock 4, DualSense
+// and other DirectInput pads through winmm's joystick API, used only while no XInput pad answers. A thread of its own
+// scans and polls them (a scan can block for a while on some drivers), the window thread reads the last sample as an
+// XInput state. Button order of the Sony pads and of most DirectInput pads: 1 square, 2 cross, 3 circle, 4 triangle,
+// 5 L1, 6 R1, 7 L2, 8 R2, 9 share/back, 10 options/start, 11 L3, 12 R3; axes X/Y left stick, Z/R right stick; POV d-pad.
+static volatile LONG g_joy_seq;               // odd while being written
+static XINPUT_STATE g_joy_amostra;
+static volatile LONG g_joy_ok, g_joy_quer;    // a pad answered / someone asked for one recently
+static short joy_eixo(DWORD v, UINT lo, UINT hi)
+{
+    if (hi <= lo) return 0;
+    const double t = ((double)v - lo) / (double)(hi - lo) * 2.0 - 1.0;   // -1..1
+    const int r = (int)(t * 32767.0);
+    return (short)(r < -32768 ? -32768 : r > 32767 ? 32767 : r);
+}
+static DWORD WINAPI joy_thread(LPVOID unused)
+{
+    (void)unused;
+    int id = -1; JOYCAPSA caps; DWORD pacote = 0;
+    for (;;)
+    {
+        if (!InterlockedCompareExchange(&g_joy_quer, 0, 0)) { InterlockedExchange(&g_joy_ok, 0); id = -1; Sleep(500); continue; }
+        if (id < 0)
+        {
+            const UINT n = joyGetNumDevs();
+            for (UINT i = 0; i < n && i < 16 && id < 0; i++)
+            {
+                JOYINFOEX ji; memset(&ji, 0, sizeof ji); ji.dwSize = sizeof ji; ji.dwFlags = JOY_RETURNALL;
+                if (joyGetPosEx(i, &ji) != JOYERR_NOERROR) continue;
+                if (joyGetDevCapsA(i, &caps, sizeof caps) != JOYERR_NOERROR || caps.wNumButtons < 4) continue;
+                id = (int)i;
+                fprintf(stderr, "[controle] DirectInput: %s (id %u, %u botões, %u eixos)\n", caps.szPname, i, caps.wNumButtons, caps.wNumAxes);
+            }
+            if (id < 0) { InterlockedExchange(&g_joy_ok, 0); Sleep(2000); continue; }
+        }
+        JOYINFOEX ji; memset(&ji, 0, sizeof ji); ji.dwSize = sizeof ji; ji.dwFlags = JOY_RETURNALL;
+        if (joyGetPosEx((UINT)id, &ji) != JOYERR_NOERROR) { InterlockedExchange(&g_joy_ok, 0); id = -1; Sleep(1000); continue; }
+        XINPUT_STATE x; memset(&x, 0, sizeof x);
+        XINPUT_GAMEPAD* g = &x.Gamepad; const DWORD b = ji.dwButtons;
+        static const WORD mapa[12] = { XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_Y,
+                                       XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER, 0, 0,
+                                       XINPUT_GAMEPAD_BACK, XINPUT_GAMEPAD_START, XINPUT_GAMEPAD_LEFT_THUMB, XINPUT_GAMEPAD_RIGHT_THUMB };
+        for (int i = 0; i < 12; i++) if (b >> i & 1) g->wButtons |= mapa[i];
+        if (b & 0x40) g->bLeftTrigger = 255;
+        if (b & 0x80) g->bRightTrigger = 255;
+        if (ji.dwPOV != JOY_POVCENTERED && ji.dwPOV <= 36000)
+        {
+            const DWORD a = ji.dwPOV;   // hundredths of a degree, 0 = up, clockwise
+            if (a >= 31500 || a <= 4500) g->wButtons |= XINPUT_GAMEPAD_DPAD_UP;
+            if (a >= 4500 && a <= 13500) g->wButtons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+            if (a >= 13500 && a <= 22500) g->wButtons |= XINPUT_GAMEPAD_DPAD_DOWN;
+            if (a >= 22500 && a <= 31500) g->wButtons |= XINPUT_GAMEPAD_DPAD_LEFT;
+        }
+        g->sThumbLX = joy_eixo(ji.dwXpos, caps.wXmin, caps.wXmax);
+        g->sThumbLY = (short)(-1 - joy_eixo(ji.dwYpos, caps.wYmin, caps.wYmax));   // XInput: up is positive
+        if (caps.wNumAxes >= 4)
+        {
+            g->sThumbRX = joy_eixo(ji.dwZpos, caps.wZmin, caps.wZmax);
+            g->sThumbRY = (short)(-1 - joy_eixo(ji.dwRpos, caps.wRmin, caps.wRmax));
+        }
+        x.dwPacketNumber = ++pacote;
+        InterlockedIncrement(&g_joy_seq); MemoryBarrier();
+        g_joy_amostra = x;
+        MemoryBarrier(); InterlockedIncrement(&g_joy_seq);
+        InterlockedExchange(&g_joy_ok, 1);
+        Sleep(4);
+    }
+    return 0;
+}
+static BOOL joy_estado(XINPUT_STATE* st)
+{
+    static int iniciado;
+    InterlockedExchange(&g_joy_quer, 1);
+    if (!iniciado) { iniciado = 1; HANDLE h = CreateThread(NULL, 0, joy_thread, NULL, 0, NULL); if (h) CloseHandle(h); }
+    if (!InterlockedCompareExchange(&g_joy_ok, 0, 0)) return FALSE;
+    for (int t = 0; t < 4; t++)
+    {
+        const LONG a = g_joy_seq; MemoryBarrier();
+        if (a & 1) continue;
+        *st = g_joy_amostra; MemoryBarrier();
+        if (g_joy_seq == a) return TRUE;
+    }
+    return FALSE;
+}
+
 // Gameplay and ImGui use the same controller on the window thread. Keep its slot while connected.
 BOOL rda_xinput_state(XINPUT_STATE* state)
 {
     static XINPUT_STATE cached;
     static ULONGLONG sampled_at = (ULONGLONG)-1;
-    if (!g_xget || !g_wnd || IsIconic(g_wnd) || GetForegroundWindow() != g_wnd) return FALSE;
+    if (!g_wnd || IsIconic(g_wnd) || GetForegroundWindow() != g_wnd) return FALSE;
+    if (!g_xget) return joy_estado(state);
 
     const ULONGLONG now = GetTickCount64();
     if (sampled_at != now)
@@ -259,7 +352,8 @@ BOOL rda_xinput_state(XINPUT_STATE* state)
             g_xretry = now + 250;
         }
     }
-    if (g_xslot == XUSER_MAX_COUNT) return FALSE;
+    if (g_xslot == XUSER_MAX_COUNT) return joy_estado(state);   // no XInput pad: a DirectInput one, if any
+    InterlockedExchange(&g_joy_quer, 0);
     *state = cached;
     return TRUE;
 }
@@ -1878,7 +1972,8 @@ static void menu_imgui(int W, int H)
     c.bot_nomes = g_bot_nome; c.n_bot = 8;
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens; c.mouse_separado = &g_mouse_separado; c.mira_moderna = &g_mira_moderna; c.mira_sens = &g_mira_sens;
       extern int g_mouse_girar; c.mouse_girar = &g_mouse_girar; }
-    { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; c.stick_sens = &g_stick_sens; c.stick_inv = &g_stick_inv; c.stick_camera = &g_stick_camera; }
+    { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera, g_stick_mira; c.stick_sens = &g_stick_sens; c.stick_inv = &g_stick_inv; c.stick_camera = &g_stick_camera; c.stick_mira = &g_stick_mira; }
+    c.classico = &g_classico_cfg; c.classico_ativo = g_classico;
     c.res_int = &g_ri; c.texturas_hd = &g_texturas_hd; c.aa_r = &g_raa; c.dith = &g_rdith; c.brilho = &g_rbri; c.contraste = &g_rcon; c.gama = &g_rgam;
     c.aim_laser = &g_aim_laser;
     c.crosshair_style = &crosshair_style;
@@ -2466,7 +2561,8 @@ static void salva_config(void)
                                           "resolucao_interna=", "aa_renderizador=", "dithering=", "brilho=", "contraste=", "gama=", "texturas_hd=",
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
-                                          "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=" };
+                                          "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=",
+                                          "modo_classico=", "stick_mira=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -2476,6 +2572,7 @@ static void salva_config(void)
     snprintf(val[32], 64, "%d", g_modern_look); snprintf(val[33], 64, "%d", g_dx_sharpen); snprintf(val[34], 64, "2"); snprintf(val[35], 64, "0");
     snprintf(val[22], 64, "%d", g_texturas_hd);
     { extern int g_shoulder_aim; snprintf(val[36], 64, "%d", g_ombro_cfg < 0 ? g_shoulder_aim : g_ombro_cfg); }
+    { extern int g_stick_mira; snprintf(val[45], 64, "%d", g_classico_cfg); snprintf(val[46], 64, "%d", g_stick_mira); }
     snprintf(val[37], 64, "%d", g_ui_sons); snprintf(val[43], 64, "%d", g_vol_musica); snprintf(val[44], 64, "%d", g_vol_efeitos);
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; snprintf(val[40], 64, "%.2f", g_stick_sens); snprintf(val[41], 64, "%d", g_stick_inv); snprintf(val[42], 64, "%d", g_stick_camera); }
     { extern int g_cam_fov, g_cam_moveis; snprintf(val[38], 64, "%d", g_cam_fov); snprintf(val[39], 64, "%d", g_cam_moveis); }
@@ -2491,6 +2588,11 @@ static void salva_config(void)
     { static const char* const e[] = { "suave", "nitido", "lanczos", "alta", "nvidia", "fsr" }; snprintf(val[9], 64, "%s", e[g_escala % 6]); } snprintf(val[10], 64, "%d", g_vsync); snprintf(val[14], 64, "%d", g_nitidez); snprintf(val[15], 64, "%d", g_aa);
     if (g_threads_cfg > 0) snprintf(val[11], 64, "%d", g_threads_cfg); else snprintf(val[11], 64, "auto");
     snprintf(val[12], 64, "%s", g_vu1par_cfg < 0 ? "auto" : g_vu1par_cfg ? "1" : "0"); snprintf(val[13], 64, "%d", g_entrelacado);
+    if (g_classico)
+    {   // the classic mode's forced values are not the player's: theirs stay saved
+        snprintf(val[28], 64, "%d", g_classico_guarda.laser); snprintf(val[29], 64, "%d", g_classico_guarda.crosshair);
+        snprintf(val[32], 64, "%d", g_classico_guarda.modern); snprintf(val[25], 64, "%s", g_classico_guarda.mira_moderna ? "Moderna" : "Cl\xC3\xA1ssica");
+    }
     // lê o arquivo inteiro e troca só as nossas linhas (disc= e o que o launcher grava continuam iguais)
     static char buf[65536];
     if (!config_read_for_update(path, buf, sizeof buf)) return;
@@ -2874,6 +2976,8 @@ static void read_config(void)
         if (!strncmp(line, "stick_sens=", 11)) { extern float g_stick_sens; float v = (float)atof(line + 11); if (v > 0.05f && v < 5.f) g_stick_sens = v; }
         if (!strncmp(line, "stick_inverter_y=", 17)) { extern int g_stick_inv; g_stick_inv = atoi(line + 17) != 0; }
         if (!strncmp(line, "stick_camera=", 13)) { extern int g_stick_camera; g_stick_camera = atoi(line + 13) != 0; }
+        if (!strncmp(line, "modo_classico=", 14)) g_classico = g_classico_cfg = atoi(line + 14) != 0;
+        if (!strncmp(line, "stick_mira=", 11)) { extern int g_stick_mira; g_stick_mira = atoi(line + 11) != 0; }
         if (!strncmp(line, "mira_sens=", 10)) { extern float g_mira_sens; float v = (float)atof(line + 10); if (v > 0.05f && v < 10.f) g_mira_sens = v; }
         if (!strncmp(line, "mouse_tiro_separado=", 20)) { extern int g_mouse_separado; g_mouse_separado = atoi(line + 20) != 0; }
         if (!strncmp(line, "texturas_hd=", 12)) g_texturas_hd = atoi(line + 12) != 0;
@@ -2921,6 +3025,17 @@ static void read_config(void)
         }
     }
     if (f) fclose(f);
+    if (getenv("RDA_CLASSICO")) g_classico = g_classico_cfg = atoi(getenv("RDA_CLASSICO")) != 0;
+    if (g_classico)
+    {
+        extern int g_shoulder_aim, g_mira_moderna;
+        g_classico_guarda.crosshair = g_crosshair_style; g_classico_guarda.laser = g_aim_laser;
+        g_classico_guarda.modern = g_modern_look; g_classico_guarda.mira_moderna = g_mira_moderna;
+        g_shoulder_aim = 0;                           // (g_ombro_cfg keeps the player's choice)
+        g_crosshair_style = CROSSHAIR_ORIGINAL; g_aim_laser = 0; g_modern_look = 0; g_mira_moderna = 0;
+        fprintf(stderr, "[config] modo clássico: menus, HUD, mira e câmeras originais\n");
+    }
+    if (getenv("RDA_STICK_MIRA")) { extern int g_stick_mira; g_stick_mira = atoi(getenv("RDA_STICK_MIRA")) != 0; }
     if (getenv("RDA_PROGRESSIVO")) g_progressivo = atoi(getenv("RDA_PROGRESSIVO")) != 0;
     if (getenv("RDA_INTERP")) { extern volatile int g_interp_cfg; g_interp_cfg = atoi(getenv("RDA_INTERP")) != 0; }
     if (f && g_cfg_rev < 2) {
@@ -3170,7 +3285,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f);
     if (g_fs == 2) { g_fs = 0; tela_cheia(g_wnd, 1); }   // tela_cheia=1 no rda.ini
     gl_init(g_wnd);
-    g_port_hud = g_gl_ok && gl_load_framebuffers() && g_imgui_ok;
+    g_port_hud = g_gl_ok && gl_load_framebuffers() && g_imgui_ok && !g_classico;   // (classic: the game's HUD and menus)
     if (g_gl_ok) {
         if (g_use_dx12 && dx12_init(g_wnd)) g_dx_output = 12;
         else {

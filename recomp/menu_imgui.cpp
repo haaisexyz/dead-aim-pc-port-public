@@ -766,8 +766,12 @@ static void categoria(MenuCfg* c, int cat)
         grupo("CAMERA");
         if (tabela("##cam"))
         {
+            if (c->classico && l_chave("Classic mode", "Everything as on the PS2: the game's own menus, HUD, crosshair and fixed cameras, the original aiming. Your other settings are kept for when you turn it off. Applies after a restart.", c->classico)) c->aplicou(MENU_OMBRO);
+            if (c->classico && *c->classico != c->classico_ativo) l_info("Classic mode", "%s after a restart", *c->classico ? "On" : "Off");
+            ImGui::BeginDisabled(c->classico_ativo);
             if (c->camera_ombro && l_chave("Shoulder camera", "Over-the-shoulder camera with free aiming. Off: the game's original fixed cameras. Applies after a restart.", c->camera_ombro)) c->aplicou(MENU_OMBRO);
             if (c->camera_ombro) l_info("Camera in use", "%s", c->ombro_ativo ? "Shoulder" : "Original");
+            ImGui::EndDisabled();
             if (c->cam_fov)
             {
                 const float base = c->cam_fov_base ? c->cam_fov_base() : 0;
@@ -947,6 +951,7 @@ static void categoria(MenuCfg* c, int cat)
             if (c->stick_camera && l_chave("Left stick follows the camera", "Shoulder camera: the left stick moves Bruce toward where you push it, relative to the camera, like W A S D; a light push walks slowly. Off: the original tank controls.", c->stick_camera)) c->aplicou(MENU_MIRA);
             if (c->stick_sens && l_float("Camera speed (right stick)", "How fast the right stick turns the shoulder camera. Separate from the mouse.", c->stick_sens, 0.25f, 3.0f, "%.2f")) c->aplicou(MENU_MIRA);
             if (c->stick_inv && l_chave("Invert right stick vertical", "Pushing the right stick up looks down.", c->stick_inv)) c->aplicou(MENU_MIRA);
+            if (c->stick_mira && l_chave("Right stick moves the crosshair", "Original camera: while aiming, the right stick moves the crosshair across the screen, like the mouse; pushed against the edge it turns Bruce. Off: the game's own stick (sideways turns Bruce).", c->stick_mira)) c->aplicou(MENU_MIRA);
             ImGui::EndTable();
         }
         grupo("KEYBOARD");

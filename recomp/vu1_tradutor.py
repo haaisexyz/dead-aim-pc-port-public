@@ -325,11 +325,20 @@ def main():
         r = reach(code, entry)
         key = (entry, tuple((a, code[a * 8:a * 8 + 8]) for a in r))
         progs.setdefault(key, (entry, code, r))
-    out = ['// GERADO por vu1_tradutor.py — microprogramas do %s traduzidos para C. Não editar.' % PFX.upper(),
-           '#define VU_RUN_NAME %sn_interp' % PFX, '#include "vu_core.inc"',
-           'typedef struct { uint16_t pc, nr; const uint16_t* r; const uint64_t* w; void (*fn)(VU*, int); } NatProg;', '']
+    # --partes N: the translated programs are spread over N files (<saída sem .c>_00.c ...) next to a small
+    # main file with the table, so they compile in parallel; one 14 MB file kept GCC busy for minutes with
+    # 2+ GB of memory at the end of the player's build. Every state vu_core.inc keeps is set up per run, so
+    # each file having its own copy changes nothing. Without it: a single file, as before.
+    partes = 1
+    for i, a in enumerate(sys.argv):
+        if a == '--partes' and i + 1 < len(sys.argv): partes = max(1, int(sys.argv[i + 1]))
+    cab = '// GERADO por vu1_tradutor.py — microprogramas do %s traduzidos para C. Não editar.' % PFX.upper()
+    natprog = 'typedef struct { uint16_t pc, nr; const uint16_t* r; const uint64_t* w; void (*fn)(VU*, int); } NatProg;'
+    out = [cab, '#define VU_RUN_NAME %sn_interp' % PFX, '#include "vu_core.inc"', natprog, '']
+    dados = []; funcs = []   # per program: its r/w arrays and its function
     tab = []; ninterp = 0; ntot = 0; nelide = [0, 0]; npush = [0, 0]
     for n, (entry, code, r) in enumerate(progs.values()):
+        out = []
         rs = set(r); ranges = []; words = []
         for a in r:
             if ranges and ranges[-1][0] + ranges[-1][1] == a: ranges[-1][1] += 1
@@ -364,7 +373,9 @@ def main():
         prevbr = {a: ((a - 1) & MASK) in rs and isbr[(a - 1) & MASK] for a in r}
         simple = not any(isbr[a] and prevbr[a] for a in r) and not os.environ.get('RDA_VU_LEAN_OFF')
         conta = '' if VU0 else 'g_vu1_instr += VU_MICRO_STEPS - remaining; '
-        out.append('static void p%d(VU* u, int pc)\n{\n    VU* prevV = V; V = u; bk_reg = 0; bk_ate = 0;\n    int endf = 0, bt = -1, cur, nx = -1, remaining = VU_MICRO_STEPS; (void)nx;\n    goto despacho;' % n)
+        dados.append(out[:]); out = []
+        fname = ('void %sn_p%d' % (PFX, n)) if partes > 1 else ('static void p%d' % n)
+        out.append('%s(VU* u, int pc)\n{\n    VU* prevV = V; V = u; bk_reg = 0; bk_ate = 0;\n    int endf = 0, bt = -1, cur, nx = -1, remaining = VU_MICRO_STEPS; (void)nx;\n    goto despacho;' % fname)
         for i, a in enumerate(r):
             lo, hi = struct.unpack_from('<II', code, a * 8)
             ib, eb = hi >> 31 & 1, hi >> 30 & 1
@@ -407,10 +418,28 @@ def main():
             out.append('\n'.join(s))
         out.append('despacho:\n    switch (pc) {\n    ' + ' '.join('case %d: goto L%d;' % (a, a) for a in r) + '\n    }')
         out.append('fallback:\n    %s%svu_interpret_loop(u, pc, endf, bt, remaining); V = prevV;\n}' % (fin, conta))
-        tab.append('{ %d, %d, r%d, w%d, p%d }' % (entry, len(ranges), n, n, n))
-    out.append('const NatProg g_%s_nat[] = { %s };' % (PFX, ', '.join(tab) if tab else '{ 0 }'))
-    out.append('const int g_%s_nat_n = %d;' % (PFX, len(tab)))
-    open(sys.argv[2], 'w').write('\n'.join(out) + '\n')
+        funcs.append(out)
+        tab.append(('{ %d, %d, r%d, w%d, ' % (entry, len(ranges), n, n)) + ('%sn_p%d }' % (PFX, n) if partes > 1 else 'p%d }' % n))
+    fim = ['const NatProg g_%s_nat[] = { %s };' % (PFX, ', '.join(tab) if tab else '{ 0 }'),
+           'const int g_%s_nat_n = %d;' % (PFX, len(tab))]
+    if partes == 1:
+        corpo = [cab, '#define VU_RUN_NAME %sn_interp' % PFX, '#include "vu_core.inc"', natprog, '']
+        for d, f in zip(dados, funcs): corpo += d + f
+        open(sys.argv[2], 'w').write('\n'.join(corpo + fim) + '\n')
+    else:
+        # biggest first into the lightest file: every file about the same size
+        peso = [0] * partes; grupos = [[] for _ in range(partes)]
+        for n in sorted(range(len(funcs)), key=lambda n: -sum(len(x) for x in funcs[n])):
+            k = peso.index(min(peso)); grupos[k].append(n); peso[k] += sum(len(x) for x in funcs[n])
+        base = sys.argv[2][:-2] if sys.argv[2].endswith('.c') else sys.argv[2]
+        for k, g in enumerate(grupos):
+            corpo = [cab, '#define VU_RUN_NAME %sn_interp_%02d' % (PFX, k), '#include "vu_core.inc"', '']
+            for n in sorted(g): corpo += funcs[n]
+            open('%s_%02d.c' % (base, k), 'w').write('\n'.join(corpo) + '\n')
+        corpo = [cab, '#include "vu.h"', natprog]
+        corpo += ['void %sn_p%d(VU*, int);' % (PFX, n) for n in range(len(funcs))]
+        for d in dados: corpo += d
+        open(sys.argv[2], 'w').write('\n'.join(corpo + fim) + '\n')
     print('%d native variants (%d instruction pairs, %d interpreted instruction halves; flag pushes left out: MAC/status %d of %d, clip %d of %d)' % (len(tab), ntot, ninterp, nelide[0], npush[0], nelide[1], npush[1]), file=sys.stderr)
 
 main()
