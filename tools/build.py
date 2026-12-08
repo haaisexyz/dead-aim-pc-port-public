@@ -140,6 +140,10 @@ def main():
     if a.jobs <= 0:
         a.jobs = default_jobs()
     py = sys.executable
+    # the translators write C with non-ASCII comments: without UTF-8 mode Python uses the Windows code page
+    # (cp1251 on a Russian Windows), which cannot encode them (UnicodeEncodeError in recomp.py)
+    os.environ["PYTHONUTF8"] = "1"
+    os.environ["PYTHONIOENCODING"] = "utf-8"
     gcc = os.path.join(a.gcc_dir, "gcc.exe") if a.gcc_dir else "gcc"
     gxx = os.path.join(a.gcc_dir, "g++.exe") if a.gcc_dir else "g++"
     windres = os.path.join(a.gcc_dir, "windres.exe") if a.gcc_dir else "windres"
@@ -175,12 +179,12 @@ def main():
     progress(6, 100, "Translating the game code to C")
     gen_stamp = os.path.join(GEN, "stamp.txt")
     gen_id = file_hash([ELF, fcsv, os.path.join(RECOMP, "recomp.py"), os.path.join(RECOMP, "hle.txt"), os.path.join(RECOMP, "entradas.txt")])
-    if not (os.path.exists(gen_stamp) and open(gen_stamp).read() == gen_id):
+    if not (os.path.exists(gen_stamp) and open(gen_stamp, encoding="utf-8").read() == gen_id):
         for f in os.listdir(GEN):
             if f.startswith("parte_") or f in ("funcs.h", "tabela.c"):
                 os.remove(os.path.join(GEN, f))
         run([py, os.path.join(RECOMP, "recomp.py"), ELF, fcsv, GEN], log=os.path.join(B, "recomp.log"))
-        with open(gen_stamp, "w") as f:
+        with open(gen_stamp, "w", encoding="utf-8") as f:
             f.write(gen_id)
 
     # 4. Restore known VU variants from this disc and include additional local captures.

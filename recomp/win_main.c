@@ -1200,6 +1200,24 @@ static void poll_input(void)
     int lx = 128, ly = 128, rx = 128, ry = 128;
     int ativo = GetForegroundWindow() == g_wnd && !IsIconic(g_wnd) && !g_menu && !g_keybind_menu && GetTickCount() - g_menu_fechou > 300;
     { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL || getenv("RDA_TESTE_FUNDO") != NULL; if (teste) ativo = !g_menu && !g_keybind_menu; }
+    {   // test: RDA_VK="69@4500+10,32@5000" holds Windows key codes (69 = E, 32 = Space) during those VSyncs, as real keys
+        static const char* e = (const char*)1; if (e == (const char*)1) e = getenv("RDA_VK");
+        static unsigned char seguro[256];
+        extern unsigned long g_vsync_count;
+        for (const char* q = e; q && *q; )
+        {
+            unsigned long vk = strtoul(q, (char**)&q, 10), at = 0, dur = 8;
+            if (*q == '@') at = strtoul(q + 1, (char**)&q, 10);
+            if (*q == '+') dur = strtoul(q + 1, (char**)&q, 10);
+            if (vk && vk < 256)
+            {
+                const int dentro = g_vsync_count >= at && g_vsync_count < at + dur;
+                if (dentro && !seguro[vk]) { g_pc_keys[vk] = g_pc_key_taps[vk] = 1; seguro[vk] = 1; }
+                else if (!dentro && seguro[vk] && g_vsync_count >= at + dur && g_vsync_count < at + dur + 4) { g_pc_keys[vk] = 0; seguro[vk] = 0; }
+            }
+            if (*q == ',') q++; else break;
+        }
+    }
     static int jogo_ant = -1; static uint8_t trava[256];   // tecla presa na troca jogo<->menu: espera soltar
     // in play -> menu only once the game has given the player no command for a quarter of a second; back to
     // play at once. A slow frame in play used to flip to menu mode for an instant, and a held key or mouse
@@ -1397,6 +1415,22 @@ static void poll_input(void)
             teclas_menu |= PC_UI_START;
         if (teclado >> PC_MAPA & 1) teclas_menu |= PC_UI_MAP;
         __atomic_fetch_or(&g_pc_menu_pressed, teclas_menu & ~menu_anterior, __ATOMIC_ACQ_REL);
+        // The game's own screens that no port menu covers (cutscenes, movies, logos, game over, results) read the
+        // controller, not the dispatcher's words: there the keys press the virtual controller, as before 1.4.0
+        if (!(mv_nativo() || fv_nativo() || inv_nativo() || opt_nativa() || pega_visivel() || cartao_nativo() ||
+              carga_nativa() || titulo_nativo() || ui_transicao()))
+        {
+            if (teclas_menu & PC_UI_UP) b |= B_UP;
+            if (teclas_menu & PC_UI_DOWN) b |= B_DOWN;
+            if (teclas_menu & PC_UI_LEFT) b |= B_LEFT;
+            if (teclas_menu & PC_UI_RIGHT) b |= B_RIGHT;
+            if (teclas_menu & PC_UI_CONFIRM) b |= B_CROSS;
+            if (teclas_menu & PC_UI_BACK) b |= B_TRI;
+            if (teclas_menu & PC_UI_START) b |= B_START;
+            if (teclas_menu & PC_UI_MAP) b |= B_SELECT;
+            __atomic_store_n(&g_pc_menu_pressed, 0, __ATOMIC_RELEASE);   // only one of the two ways, or a key counts twice
+            teclas_menu = 0;
+        }
     }
     else __atomic_store_n(&g_pc_menu_pressed, 0, __ATOMIC_RELEASE);
     menu_anterior = teclas_menu;

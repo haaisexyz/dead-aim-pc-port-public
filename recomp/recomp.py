@@ -32,7 +32,7 @@ ALT = {}          # entrada alternativa -> início da função que a contém
 def load_funcs(path, elf):
     """funções do CSV + inícios achados por ponteiros nos dados (prólogo addiu sp) + lacunas de código."""
     orig = {}
-    for r in csv.reader(open(path)):
+    for r in csv.reader(open(path, encoding='utf-8', newline='')):
         if r and r[0].startswith('0x'):
             a, n = int(r[0], 16), int(r[1], 16)
             if n and elf.is_code(a): orig[a] = (n, r[2])
@@ -73,7 +73,7 @@ def load_funcs(path, elf):
     # (a4) entradas descobertas em execução (recomp/entradas.txt)
     ep = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'entradas.txt')
     if os.path.exists(ep):
-        for l in open(ep):
+        for l in open(ep, encoding='utf-8'):
             l = l.split('#')[0].strip()
             if l: starts.add(int(l, 16))
     # (b) lacunas: código que nenhuma função cobre
@@ -468,7 +468,7 @@ def main():
     g = Gen(elf, funcs)
     hle = {}
     hp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hle.txt')
-    for l in open(hp):
+    for l in open(hp, encoding='utf-8'):
         l = l.split('#')[0].split()
         if len(l) == 2: hle[int(l[0], 16)] = l[1]
     os.makedirs(outdir, exist_ok=True)
@@ -504,14 +504,14 @@ def main():
                 body += ['    ' + l.replace('return;', 'ABI_EXIT; return;') for l in lines]
             body.append('}')
             body.append('')
-        open(os.path.join(outdir, 'parte_%03d.c' % (k // per)), 'w').write('\n'.join(body))
+        open(os.path.join(outdir, 'parte_%03d.c' % (k // per)), 'w', encoding='utf-8').write('\n'.join(body))
     hdr = ['// gerado por recomp/recomp.py', '#pragma once', '#include "ee.h"']
     hdr += ['void f_%08X(Ctx* c);' % a for a in order]
-    open(os.path.join(outdir, 'funcs.h'), 'w').write('\n'.join(hdr) + '\n')
+    open(os.path.join(outdir, 'funcs.h'), 'w', encoding='utf-8').write('\n'.join(hdr) + '\n')
     tab = ['// gerado por recomp/recomp.py', '#include "ee.h"', '#include "funcs.h"', 'const FuncEntry g_funcs[] = {']
     tab += ['    {0x%08X, 0x%X, f_%08X},' % (a, funcs[a][0], a) for a in order]
     tab += ['};', 'const int g_func_count = %d;' % len(order)]
-    open(os.path.join(outdir, 'tabela.c'), 'w').write('\n'.join(tab) + '\n')
+    open(os.path.join(outdir, 'tabela.c'), 'w', encoding='utf-8').write('\n'.join(tab) + '\n')
     print('funções: %d, arquivos: %d, entrada: 0x%X' % (len(order), (len(order) + per - 1) // per, elf.entry))
     print('instruções sem tradução:', unknown.most_common(20))
 

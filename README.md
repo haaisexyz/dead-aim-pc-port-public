@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.4.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.4.0-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.4.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.4.1-alpha)**
 
-> **⚠️ ALPHA 1.4.0 — EXPECT BUGS**
+> **⚠️ ALPHA 1.4.1 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
 >
-> **⚠️ ALPHA 1.4.0 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.4.1 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.4.0
+### Installing Alpha 1.4.1
 
-1. Download [**DeadAimPort-alpha-1.4.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.0-alpha/DeadAimPort-alpha-1.4.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.4.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.1-alpha/DeadAimPort-alpha-1.4.1.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,13 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in Alpha 1.4.1
+
+- **Keyboard works again on the item pickup screen.** Since 1.4.0, E, Space and Enter did nothing on the GET ITEM screen (for example the map in the first room). Now E, Space and Enter confirm, **A/D** or the arrow keys switch between YES and NO, and **Esc** backs out.
+- **Keyboard skips movies and cutscenes again** (E, Space or Enter), as before 1.4.0.
+- **Fixed the installation stopping at 6% on Windows set to another language** (Russian, Greek, Chinese and others): the build failed at "Translating the game code to C" with `UnicodeEncodeError`.
+- Players on 1.1.0 or newer get this update from the launcher's **UPDATE NOW** button.
 
 ### What's new in Alpha 1.4.0
 
@@ -121,9 +128,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.4.0
+### Instalação da Alpha 1.4.1
 
-1. Baixe [**DeadAimPort-alpha-1.4.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.0-alpha/DeadAimPort-alpha-1.4.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.4.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.1-alpha/DeadAimPort-alpha-1.4.1.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -147,6 +154,13 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.4.1
+
+- **O teclado voltou a funcionar na tela de pegar item.** Desde a 1.4.0, E, Espaço e Enter não faziam nada na tela GET ITEM (por exemplo, o mapa da primeira sala). Agora E, Espaço e Enter confirmam, **A/D** ou as setas trocam entre YES e NO, e **Esc** volta.
+- **O teclado volta a pular filmes e cenas** (E, Espaço ou Enter), como antes da 1.4.0.
+- **A instalação não para mais em 6% em Windows de outro idioma** (russo, grego, chinês e outros): o build falhava em "Translating the game code to C" com `UnicodeEncodeError`.
+- Quem está na 1.1.0 ou mais nova recebe esta atualização pelo botão **UPDATE NOW** do launcher.
 
 ### Novidades da Alpha 1.4.0
 

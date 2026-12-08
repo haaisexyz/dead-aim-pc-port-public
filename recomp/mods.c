@@ -1126,6 +1126,14 @@ static void pega_gancho(Ctx* c)
                                     rd32(o + 0x10E0), rd32(o + 0x10E4), pergunta, rd32(o + 0xFB0), rd32(o + 0xFB4), rd32(o + 0x10F4)), ant = k; }
     g_pega_caixas = (int)rd32(o + 0x10E8); g_pega_item = (int)rd32(o + 0x10F4);
     __atomic_store_n(&g_pega_tela_v, g_vsync_count, __ATOMIC_RELEASE);
+    if (ok_end(palavra))
+    {   // the keyboard (E / Space / Enter decide, Esc back, A / D or arrows YES / NO): get_item is not called through
+        // the command dispatcher (0x1C6A90), so its word gets the keyboard's presses here
+        uint32_t palavras[3];
+        pc_menu_palavras(palavras);
+        const uint32_t k = palavras[0] & (PC_UI_CONFIRM | PC_UI_BACK | PC_UI_LEFT | PC_UI_RIGHT);
+        if (k) wr32(palavra, rd32(palavra) | k);
+    }
     const int cmd = __atomic_exchange_n(&g_pega_cmd, 0, __ATOMIC_ACQ_REL);
     if (cmd && !pergunta && rd32(o + 0xFB4) == 0 && rd32(o + 0xFB0) != 1 && ok_end(palavra))
     {   // a message ("... taken.", "You cannot carry any more."): a click goes on, as the game's X
