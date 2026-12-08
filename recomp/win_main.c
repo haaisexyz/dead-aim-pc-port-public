@@ -1971,7 +1971,7 @@ static void menu_imgui(int W, int H)
     c.vsync = &g_vsync; c.threads = &g_threads_cfg; c.vu1par = &g_vu1par_cfg; c.entrel = &g_entrelacado;
     c.bot_nomes = g_bot_nome; c.n_bot = 8;
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens; c.mouse_separado = &g_mouse_separado; c.mira_moderna = &g_mira_moderna; c.mira_sens = &g_mira_sens;
-      extern int g_mouse_girar; c.mouse_girar = &g_mouse_girar; }
+      extern int g_mouse_girar, g_mouse_nativo; c.mouse_girar = &g_mouse_girar; c.mouse_nativo = &g_mouse_nativo; }
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera, g_stick_mira; c.stick_sens = &g_stick_sens; c.stick_inv = &g_stick_inv; c.stick_camera = &g_stick_camera; c.stick_mira = &g_stick_mira; }
     c.classico = &g_classico_cfg; c.classico_ativo = g_classico;
     c.res_int = &g_ri; c.texturas_hd = &g_texturas_hd; c.aa_r = &g_raa; c.dith = &g_rdith; c.brilho = &g_rbri; c.contraste = &g_rcon; c.gama = &g_rgam;
@@ -2093,6 +2093,8 @@ static void desenha_laser(int ox, int y0, int w, int h)
     extern uint64_t mod_shoulder_laser(void);
     const uint64_t world = mod_shoulder_laser();
     if (world >> 63) {
+        // shoulder camera: the Laser sight option counts here too (a player: "it doesn't turn off, whatever the F1 setting")
+        if (!g_aim_laser) return;
         float x[2], y[2];
         for (int i = 0; i < 2; ++i) {
             x[i] = ((int)((world >> (22*i)) & 2047)-580)*w/640.0f;
@@ -2562,7 +2564,7 @@ static void salva_config(void)
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
                                           "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=",
-                                          "modo_classico=", "stick_mira=" };
+                                          "modo_classico=", "stick_mira=", "mouse_nativo=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -2573,6 +2575,7 @@ static void salva_config(void)
     snprintf(val[22], 64, "%d", g_texturas_hd);
     { extern int g_shoulder_aim; snprintf(val[36], 64, "%d", g_ombro_cfg < 0 ? g_shoulder_aim : g_ombro_cfg); }
     { extern int g_stick_mira; snprintf(val[45], 64, "%d", g_classico_cfg); snprintf(val[46], 64, "%d", g_stick_mira); }
+    { extern int g_mouse_nativo; snprintf(val[47], 64, "%d", g_mouse_nativo); }
     snprintf(val[37], 64, "%d", g_ui_sons); snprintf(val[43], 64, "%d", g_vol_musica); snprintf(val[44], 64, "%d", g_vol_efeitos);
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; snprintf(val[40], 64, "%.2f", g_stick_sens); snprintf(val[41], 64, "%d", g_stick_inv); snprintf(val[42], 64, "%d", g_stick_camera); }
     { extern int g_cam_fov, g_cam_moveis; snprintf(val[38], 64, "%d", g_cam_fov); snprintf(val[39], 64, "%d", g_cam_moveis); }
@@ -2956,6 +2959,7 @@ static void read_config(void)
         // estilo da mira (mods.c). A chave antiga "mira=" era de quando a moderna estava em teste e não vale mais:
         // a moderna é o padrão; o estilo vem do launcher (aim_style) ou do menu F1
         if (!strncmp(line, "mouse_girar=", 12)) { extern int g_mouse_girar; g_mouse_girar = atoi(line + 12) != 0; }
+        if (!strncmp(line, "mouse_nativo=", 13)) { extern int g_mouse_nativo; g_mouse_nativo = atoi(line + 13) != 0; }
         if (!strncmp(line, "camera_ombro=", 13)) { extern int g_shoulder_aim; g_shoulder_aim = atoi(line + 13) != 0; g_ombro_cfg = g_shoulder_aim; }
         if (!strncmp(line, "ui_sons=", 8)) g_ui_sons = atoi(line + 8) != 0;
         if (!strncmp(line, "camera_fov=", 11)) { extern int g_cam_fov; int v = atoi(line + 11); g_cam_fov = v >= 40 && v <= 110 ? v : 0; }

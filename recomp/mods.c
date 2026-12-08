@@ -176,6 +176,65 @@ static void giro_restaura(void)
     girando = 0;
 }
 
+// ---- native mouse turn (2026-12-07, a player: "raw mouse input 1:1, not an emulated right stick") ----
+// Before, the mouse turned Bruce by tapping the game's own turn command in steps of 6 counts, at the game's
+// turn speed (160 degrees/s, with its acceleration): it felt like a stick. Now every count turns him by a fixed
+// angle, the frame it arrives: the same turn command (so the camera and the turn animation follow as in a
+// normal turn) with the turn speed forced to exactly what is left to turn this frame (the Q turn's method). The
+// angle is measured every frame and what the game did not turn yet stays owed (closed loop: never more, never
+// less than the mouse moved). mouse_nativo=0 in rda.ini = the old stepped turn.
+int g_mouse_nativo = 1;
+#define GM_RAD_POR_CONTAGEM 0.0025f   // radians per mouse count at sensitivity 1 (~2500 counts per full turn)
+#define GM_RAD_POR_PIXEL 0.0016f      // aiming: radians per PS2 pixel the crosshair is pushed past the screen edge
+static int g_rato_teste;   // test: RDA_RATO="v1:v2:dx:dy;..." mouse counts added every game frame between two VSyncs
+static void rato_teste(void)
+{
+    static const char* e = (const char*)1; if (e == (const char*)1) { e = getenv("RDA_RATO"); g_rato_teste = e != NULL;}
+    if (!e) return;
+    extern unsigned long g_vsync_count;
+    for (const char* p = e; p && *p; p = strchr(p, ';'), p = p ? p + 1 : 0)
+    {
+        long v1, v2; int dx, dy;
+        if (sscanf(p, "%ld:%ld:%d:%d", &v1, &v2, &dx, &dy) == 4 && (long)g_vsync_count >= v1 && (long)g_vsync_count < v2)
+        { __atomic_add_fetch(&g_pc_mdx, dx, __ATOMIC_ACQ_REL); __atomic_add_fetch(&g_pc_mdy, dy, __ATOMIC_ACQ_REL); }
+    }
+}
+static int gm_ativo; static uint32_t gm_obj, gm_min, gm_max, gm_acel; static float gm_falta, gm_ult;
+static void gm_restaura(void)
+{
+    if (gm_ativo && ok_end(gm_obj)) { wr32(gm_obj + 5276, gm_min); wr32(gm_obj + 5280, gm_max); wr32(gm_obj + 5284, gm_acel); wr32(gm_obj + 5272, 0); }
+    gm_ativo = 0;
+}
+// rad: radians the mouse asks for this frame (positive = to the right). Returns the turn command to send (0: none).
+static uint32_t gm_quadro(float rad, int pode)
+{
+    const float ang = stick_rdf(g_jogador + 5332);
+    if (gm_ativo && gm_obj != g_jogador) { gm_restaura(); gm_falta = 0; }
+    if (gm_ativo)
+    {   // what the game turned since the last frame
+        float d = ang - gm_ult; if (d > (float)M_PI) d -= (float)(2.0 * M_PI); if (d < (float)-M_PI) d += (float)(2.0 * M_PI);
+        gm_falta -= d;   // (measured: the angle grows to the right, as a positive speed / CMD_DIR)
+    }
+    gm_ult = ang;
+    if (!pode) { gm_restaura(); gm_falta = 0; return 0; }
+    gm_falta += rad;
+    if (gm_falta > 1.5f) gm_falta = 1.5f; if (gm_falta < -1.5f) gm_falta = -1.5f;   // a stalled frame: no huge spin after
+    if (fabsf(gm_falta) < 0.0004f) { gm_restaura(); if (!rad) gm_falta = 0; return 0; }
+    if (!gm_ativo)
+    {
+        float vmax; uint32_t m = rd32(g_jogador + 5280); memcpy(&vmax, &m, 4);
+        if (!(vmax > 0.5f && vmax < 10.f)) { gm_falta = 0; return 0; }   // only with the expected values (160 deg/s)
+        gm_min = rd32(g_jogador + 5276); gm_max = m; gm_acel = rd32(g_jogador + 5284); gm_obj = g_jogador; gm_ativo = 1;
+    }
+    float v = gm_falta * 60.f;   // rad/s: the game turns v/60 in this frame
+    if (v > 40.f) v = 40.f; if (v < -40.f) v = -40.f;
+    uint32_t vb; memcpy(&vb, &v, 4);
+    wr32(g_jogador + 5280, vb); wr32(g_jogador + 5276, vb); wr32(g_jogador + 5284, 0); wr32(g_jogador + 5272, vb);
+    {   static int lg = -1; if (lg < 0) lg = getenv("RDA_RATO_LOG") != NULL;
+        if (lg) fprintf(stderr, "[rato] falta %.4f v %.3f ang %.4f\n", gm_falta, v, ang); }
+    return gm_falta < 0 ? CMD_ESQ : CMD_DIR;
+}
+
 // Entrada dos comandos do quadro (gancho na entrada de func_001D7904, antes de o jogo copiá-los ao jogador).
 extern int g_shoulder_aim;
 
@@ -302,6 +361,7 @@ void mod_antes_comandos(uint32_t jogador)
     shoulder_stick_m = 0;
     if (ok_end(jogador)) g_jogador = jogador;
     if (!ok_end(g_jogador)) return;
+    rato_teste();
     {   // test (RDA_INV_DUMP=<vsync>): the inventory block and the weapon data, once
         static long at = -2; if (at == -2) { const char* e = getenv("RDA_INV_DUMP"); at = e ? atol(e) : -1; }
         if (at >= 0 && (long)g_vsync_count >= at) {
@@ -331,7 +391,7 @@ void mod_antes_comandos(uint32_t jogador)
             fprintf(stderr, "[mod] jogador %s\n", candidate ? "controlável (teclado/mouse como ações)" : "em caixa/evento/menu (teclado/mouse como menu)");
             logged = candidate;
         }
-        if (!controlavel) { giro_restaura(); g_recarga.ativa = g_recarga.pendente = 0; return; }
+        if (!controlavel) { giro_restaura(); gm_restaura(); gm_falta = 0; g_recarga.ativa = g_recarga.pendente = 0; return; }
     }
     { extern void dev_comandos(void); dev_comandos(); }   // developer mode: queued commands (safe moment)
     uint32_t modo = rd32(g_jogador + 5208);
@@ -406,6 +466,7 @@ void mod_antes_comandos(uint32_t jogador)
         uint32_t b = rd32(g_jogador + 5332); float ang; memcpy(&ang, &b, 4);
         if (toq[PC_VIRAR] && !mirando && !girando)
         {
+            gm_restaura(); gm_falta = 0;   // (the native mouse turn's forced speed out first)
             float vmax; s_max = rd32(g_jogador + 5280); memcpy(&vmax, &s_max, 4);
             if (vmax > 0.5f && vmax < 10.f)   // só com o valor esperado (160°/s)
             { s_min = rd32(g_jogador + 5276); s_acel = rd32(g_jogador + 5284); girando = 1; quadros = 0; feito = 0; ult = ang; g_giro_obj = g_jogador; }
@@ -431,7 +492,17 @@ void mod_antes_comandos(uint32_t jogador)
     }
 
     // mouse andando: vira o personagem pelo comando de virar do próprio jogo (0,05 rad por quadro)
-    if (!g_shoulder_aim && !mirando && g_mouse_girar && g_pc_ativo)
+    if (g_mouse_nativo && !girando)
+    {   // native: every count is an angle, this frame (aiming: what the crosshair pushes past the screen edge)
+        const int pode = !g_shoulder_aim && (g_pc_ativo || g_rato_teste) && !(seg & (CMD_ESQ | CMD_DIR)) && modo != 2 &&
+                         (mirando ? 1 : g_mouse_girar);
+        float rad = 0;
+        if (pode && !mirando) rad = (float)mdx * g_mouse_sens_pc * GM_RAD_POR_CONTAGEM;
+        if (pode && mirando) { rad = g_borda * GM_RAD_POR_PIXEL; g_borda = 0; }
+        seg |= gm_quadro(rad, pode);
+        g_giro = 0;
+    }
+    else if (!g_shoulder_aim && !mirando && g_mouse_girar && g_pc_ativo)
     {
         g_giro += (float)mdx * g_mouse_sens_pc;
         if (g_giro > 60.f) g_giro = 60.f; if (g_giro < -60.f) g_giro = -60.f;
@@ -446,7 +517,7 @@ void mod_antes_comandos(uint32_t jogador)
     else g_giro = 0;
 
     // mirando e a mira encostada na borda: o mouse continua girando a visão
-    if (!g_shoulder_aim && mirando)
+    if (!g_shoulder_aim && mirando && !g_mouse_nativo)
     {
         const float passo = 10.f;   // pixels de mira por passo de giro do jogo
         if (!(seg & (CMD_ESQ | CMD_DIR)))
@@ -456,7 +527,7 @@ void mod_antes_comandos(uint32_t jogador)
         }
         if (g_borda > 80.f) g_borda = 80.f; if (g_borda < -80.f) g_borda = -80.f;
     }
-    else g_borda = 0;
+    else if (!(g_mouse_nativo && mirando)) g_borda = 0;
 
     // ---- sacar, atirar e guardar (mouse direito/esquerdo ou teclas) ----
     if (g_mouse_separado)
@@ -582,8 +653,8 @@ static void mod_mira(uint32_t obj)
     }
     {   static int lg = -1; if (lg < 0) lg = getenv("RDA_MIRA_LOG") != NULL; extern volatile int g_host_rx, g_host_ry;
         if (lg && g_vsync_count % 10 == 0) fprintf(stderr, "[mira] v%lu stick %d %d -> x %d y %d borda %.0f yaw %.3f\n", g_vsync_count, g_host_rx, g_host_ry, (int)rd32(obj + 856), (int)rd32(obj + 860), g_borda, ok_end(g_jogador) ? stick_rdf(g_jogador + 100) : 0.f); }
-    if (!g_pc_ativo && !sx && !sy) return;
-    if (!g_pc_ativo) dx = dy = 0;
+    if (!g_pc_ativo && !g_rato_teste && !sx && !sy) return;
+    if (!g_pc_ativo && !g_rato_teste) dx = dy = 0;
     float k = 0.5f * g_mira_sens * g_mouse_sens_pc;   // 0,5 pixel do PS2 por contagem com sensibilidade 1
     float vx = dx * k + sx, vy = (g_mouse_inv_pc ? -dy : dy) * k + sy;
     if (g_mouse_suave)

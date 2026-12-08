@@ -20,7 +20,7 @@ typedef struct
     int *cam_fov, *cam_moveis; float (*cam_fov_base)(void);   // câmera de ombro: FOV vertical (0 = do jogo), recuo em móveis
     int *ui_sons;                    // sons da interface
     int *vol_musica, *vol_efeitos;   // volume da música e dos efeitos/ambiente (0..100), sob o geral
-    int *mouse_separado, *mira_moderna, *mouse_girar; float* mira_sens;   // mira pelo mouse (mods.c)
+    int *mouse_separado, *mira_moderna, *mouse_girar, *mouse_nativo; float* mira_sens;   // mira pelo mouse (mods.c)
     float* stick_sens; int *stick_inv, *stick_camera;   // controle: câmera do analógico direito, analógico esquerdo relativo à câmera
     int *stick_mira;                 // câmera clássica: o analógico direito move a mira
     int *classico; int classico_ativo;   // modo clássico (menus, HUD, mira e câmera originais; vale ao reiniciar)

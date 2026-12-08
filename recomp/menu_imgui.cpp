@@ -942,6 +942,7 @@ static void categoria(MenuCfg* c, int cat)
             if (l_float("Sensitivity", "How fast the camera turns with the mouse.", c->mouse_sens, 0.1f, 10.0f, "%.1f")) c->aplicou(MENU_SENS);
             if (l_chave("Invert vertical axis", "Moving the mouse up aims down.", c->mouse_inv)) c->aplicou(MENU_INV);
             if (c->mouse_girar && l_chave("Turn while walking", "The mouse also turns Bruce while he walks or runs.", c->mouse_girar)) c->aplicou(MENU_MIRA);
+            if (c->mouse_nativo && l_chave("Raw mouse (1:1)", "Original camera: every mouse movement turns Bruce (and the view, past the screen edge while aiming) by the same angle, at once, with no stick-like acceleration or steps. Off: the old stepped turn.", c->mouse_nativo)) c->aplicou(MENU_MIRA);
             ImGui::EndDisabled();
             ImGui::EndTable();
         }

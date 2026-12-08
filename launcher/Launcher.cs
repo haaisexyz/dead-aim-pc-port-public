@@ -635,7 +635,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "alpha 1.3.1";
+    const string Version = "alpha 1.3.2";
 #endif
     float k = 1f;
 
