@@ -35,6 +35,16 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using System.Xml;
 
+// Version information shown in the file properties (also keeps antivirus heuristics calmer).
+[assembly: System.Reflection.AssemblyTitle("Resident Evil: Dead Aim PC port launcher")]
+[assembly: System.Reflection.AssemblyDescription("Launcher for the fan-made Resident Evil: Dead Aim PC port. Checks the player's own disc image, prepares and starts the game.")]
+[assembly: System.Reflection.AssemblyCompany("haaisexyz")]
+[assembly: System.Reflection.AssemblyProduct("Resident Evil: Dead Aim PC port")]
+[assembly: System.Reflection.AssemblyCopyright("MIT License, haaisexyz")]
+[assembly: System.Reflection.AssemblyVersion("1.3.3.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.3.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("alpha 1.3.3")]
+
 static class Program
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
