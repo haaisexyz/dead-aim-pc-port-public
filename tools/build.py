@@ -57,6 +57,30 @@ def rel(p):
     return os.path.relpath(p, ROOT).replace(os.sep, "/")
 
 
+def manifest_link_args(gxx, spec_file):
+    """GCC adds default-manifest.o through a spec function (%:if-exists) whose result it splits at
+    spaces: with the compiler under C:/Users/First Last/... the link failed with "ld: cannot find
+    C:/Users/First". Then link with the built-in specs minus that function, and pass the manifest
+    object as an ordinary input (those keep their spaces)."""
+    manifest = run([gxx, "-print-file-name=default-manifest.o"]).strip()
+    if " " not in manifest:
+        return []
+    lines = run([gxx, "-dumpspecs"]).splitlines()
+    hook = "%:if-exists(default-manifest.o%s)"
+    try:
+        endfile = lines[lines.index("*endfile:") + 1]
+    except (ValueError, IndexError):
+        return []
+    if hook not in endfile:
+        return []
+    with open(spec_file, "w", encoding="utf-8") as f:
+        f.write("*endfile:\n" + endfile.replace(hook, "") + "\n\n")
+    args = ["-specs=" + rel(spec_file)]
+    if os.path.isabs(manifest) and os.path.exists(manifest):
+        args.append(manifest)
+    return args
+
+
 def run(cmd, log=None):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -268,7 +292,8 @@ def main():
     if todo or not newer(EXE, *objs):
         progress(96, 100, "Linking")
         tmp = EXE + ".new"
-        run([gxx, "-mwindows", "-static", "-o", rel(tmp)] + [rel(o) for o in objs] + LIBS + ["-Wl,--stack,67108864"])
+        run([gxx, "-mwindows", "-static", "-o", rel(tmp)] + manifest_link_args(gxx, os.path.join(OBJ, "link.specs"))
+            + [rel(o) for o in objs] + LIBS + ["-Wl,--stack,67108864"])
         os.replace(tmp, EXE)
     with open(build_stamp, "w", encoding="ascii") as stamp_file:
         stamp_file.write(key)
