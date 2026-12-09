@@ -390,11 +390,15 @@ void lightgun_pointer(int x, int y, int width, int height, unsigned buttons, int
 // window while it is shown (SetCursor(NULL) alone let the system cursor show on top of it on some PCs).
 static int ponteiro_proprio(void) { return g_menu || g_keybind_menu || g_menu_cursor; }
 static void cursor_os(int mostra)
-{   // (reads the display count first, so calling it again never drifts the count further)
-    int n = ShowCursor(FALSE); n = ShowCursor(TRUE);
-    if (mostra) { while (n < 0) n = ShowCursor(TRUE); }
-    else { while (n >= 0) n = ShowCursor(FALSE); }
+{   // Reads the display count with a step TOWARD the wanted state and one back, so a visible cursor never dips below 0
+    // for an instant (the old FALSE-then-TRUE read hid it for a moment on every pass: the cursor blinked, issue #14).
+    if (mostra) { int n = ShowCursor(TRUE); if (n > 0) ShowCursor(FALSE); else while (n < 0) n = ShowCursor(TRUE); }
+    else { int n = ShowCursor(FALSE); if (n < -1) ShowCursor(TRUE); else while (n >= 0) n = ShowCursor(FALSE); }
 }
+// Light gun (lightgun=1): in play the gun pointer is the mouse cursor, so over the focused window the Windows cursor
+// hides and the port draws the crosshair where it points (the game draws no sight of its own in GunCon mode).
+static volatile int g_gun_mira;   // in play with the light gun: poll_input sets it
+static int cursor_some(void) { return ponteiro_proprio() || g_mouse_preso || (g_lightgun && GetForegroundWindow() == g_wnd); }
 // Every pass of the window loop: over the game window, with the port's pointer up (or the mouse captured), the
 // Windows cursor is hidden; anywhere else it shows. One place decides it, so no path that brings the port's pointer
 // up can leave the Windows arrow on top of it.
@@ -410,7 +414,7 @@ static void cursor_garante(void)
         RECT r; POINT c = pt; ScreenToClient(g_wnd, &c);
         sobre = GetClientRect(g_wnd, &r) && c.x >= 0 && c.y >= 0 && c.x < r.right && c.y < r.bottom;
     }
-    const int esconde = sobre && (ponteiro_proprio() || g_mouse_preso);
+    const int esconde = sobre && cursor_some();
     cursor_os(!esconde);   // (every pass: other paths change the count too)
     g_cursor_escondido = esconde;
     {   static int ant = -1;
@@ -1196,6 +1200,70 @@ static void poll_lightgun(int ativo)
     lightgun_pointer(0, 0, 0, 0, 0, 0);
 }
 
+// Movies (issue #13, "cutscenes autoskip"): the game's movie player (CBioMPEG, vtable 0x2FB2F8, the object at
+// gp-25656 = 0x31A8B8 while a movie plays) ends a movie from its 31st frame on as soon as any button of its skip
+// mask (object +2504, 0x02200000) is down in the game's input word (0x439260 +176). One input that stays down (a
+// button held since before the movie, a stuck key, a controller that reports a trigger or button at rest) ended
+// every movie after about a second. While a movie plays the port keeps that mask at zero; a new press (one that
+// was not already down when the movie began) shows PRESS AGAIN TO SKIP, and a second new press within 3 s gives
+// the mask back, so the game skips the movie as it always did.
+static volatile DWORD g_aviso_pular_ate;   // GetTickCount() until which PRESS AGAIN TO SKIP shows (0 = hidden)
+static void filme_protege_pulo(uint32_t out, uint32_t pad)
+{
+    extern unsigned long g_vsync_count, g_ipu_csc_mb; extern uint8_t* ram;
+    enum { OBJ_PTR = 0x31A8B8, VT_MPEG = 0x2FB2F8, ENTRADA = 0x439260 + 176 };
+    static unsigned long csc_ant, csc_em;
+    static int filme, confirmado, viu, pulou;
+    static uint32_t preso, livre_ant, mascara = 0x02200000u, obj_mascara;
+    if (!ram) return;
+    if (g_ipu_csc_mb != csc_ant) { csc_ant = g_ipu_csc_mb; csc_em = g_vsync_count ? g_vsync_count : 1; }
+    const int agora = csc_em && g_vsync_count - csc_em < 20;   // the IPU converted a picture in the last 20 VSyncs
+    const uint32_t botoes = 0xFFFFu & ~(uint32_t)(B_UP | B_DOWN | B_LEFT | B_RIGHT);
+    uint32_t obj; memcpy(&obj, ram + OBJ_PTR, 4);
+    uint32_t vt = 0; if (obj && obj < (32u << 20) - 4096) memcpy(&vt, ram + obj + 2496, 4);
+    const int mpeg = vt == VT_MPEG;
+    uint32_t* m = mpeg ? (uint32_t*)(ram + obj + 2504) : NULL;
+    if (mpeg && obj != obj_mascara) { obj_mascara = obj; if (*m) mascara = *m; }
+    const DWORD t = GetTickCount();
+    if (agora && !filme)
+    {   // a movie began: what is already down does not count until it is let go
+        preso = out & botoes; livre_ant = 0; confirmado = viu = pulou = 0; g_aviso_pular_ate = 0;
+        fprintf(stderr, "[filme] começou no VSync %lu (botões já apertados %04X, controle %04X)\n", g_vsync_count, preso, pad & 0xFFFF);
+    }
+    if (filme && !agora)
+    {   // the movie is over: the mask goes back for the next one
+        if (m && !*m) *m = mascara;
+        g_aviso_pular_ate = 0;
+    }
+    filme = agora;
+    if (!filme || !m) return;
+    preso &= out;
+    const uint32_t livre = out & botoes & ~preso, novos = livre & ~livre_ant;
+    livre_ant = livre;
+    if (!confirmado && novos)
+    {
+        if (g_aviso_pular_ate && (LONG)(g_aviso_pular_ate - t) > 0) { confirmado = 1; g_aviso_pular_ate = 0; }
+        else g_aviso_pular_ate = t + 3000;
+        fprintf(stderr, "[filme] aperto novo %04X no VSync %lu: %s\n", novos, g_vsync_count, confirmado ? "pula" : "PRESS AGAIN TO SKIP");
+    }
+    if (confirmado) { if (*m != mascara) *m = mascara; }
+    else if (*m) *m = 0;
+    {   // diagnosis: what in the game's input word would have skipped the movie, and from where
+        uint32_t ent; memcpy(&ent, ram + ENTRADA, 4);
+        if (!confirmado && (ent & mascara) && !viu)
+        {
+            viu = 1;
+            char teclas[128] = ""; int n = 0;
+            for (int vk = 1; vk < 256 && n < (int)sizeof teclas - 8; vk++) if (g_pc_keys[vk]) n += snprintf(teclas + n, sizeof teclas - n, " %d", vk);
+            fprintf(stderr, "[filme] o jogo pularia o filme (VSync %lu): entrada %08X máscara %08X | controle %04X | botões do port %04X | "
+                            "teclas presas:%s | mouse %d%d%d%d | pistola %d\n", g_vsync_count, ent, mascara, pad & 0xFFFF, out & 0xFFFF,
+                    n ? teclas : " nenhuma", g_mb_esq, g_mb_dir, g_mb_meio, g_mb_lado, g_lightgun);
+        }
+        int32_t fim; memcpy(&fim, ram + obj + 2476, 4);
+        if (fim && !pulou) { pulou = 1; fprintf(stderr, "[filme] pulado no VSync %lu (entrada %08X)\n", g_vsync_count, ent); }
+    }
+}
+
 static void poll_input(void)
 {
     uint32_t b = 0;   // botões do PS2: só controle e menus
@@ -1234,6 +1302,7 @@ static void poll_input(void)
         fprintf(stderr, "[entrada] vsync %lu: %s\n", g_vsync_count, jogo ? "jogo (teclas como ações)" : "menu (teclas navegam)");
     }
     if (g_lightgun) poll_lightgun(ativo && jogo && !g_mouse_trava);
+    g_gun_mira = g_lightgun && ativo && jogo;
     for (int vk = 1; vk < 256; vk++) if (trava[vk] && !g_pc_keys[vk]) trava[vk] = 0;
     uint32_t teclado = 0;
     if (ativo)
@@ -1520,6 +1589,7 @@ static void poll_input(void)
     }
     prev = b;
     out |= pad;
+    filme_protege_pulo(out, pad);
     {   // diagnóstico: RDA_RAM_VS="v1,v2,..." grava a RAM do EE em logs\ram_<v>.bin nesses VSyncs
         static const char* rv = (const char*)1; if (rv == (const char*)1) rv = getenv("RDA_RAM_VS");
         extern unsigned long g_vsync_count; static unsigned long feito;
@@ -2299,8 +2369,23 @@ static void desenha_laser(int ox, int y0, int w, int h)
 
 static void draw_crosshair(int ox, int y0, int w, int h)
 {
-    const uint32_t point = g_crosshair[g_lendo];
-    const int style = __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED);
+    uint32_t point = g_crosshair[g_lendo];
+    int style = __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED);
+    if (g_lightgun)
+    {   // the crosshair follows the gun pointer, read now (not with the game frame); "Original" draws the cross, since
+        // the game has no sight of its own with a light gun; "Off" leaves the screen clean (guns with their own aim)
+        point = 0;
+        if (style == CROSSHAIR_ORIGINAL) style = CROSSHAIR_CROSS;
+        POINT pt; const char* fixo = getenv("RDA_PONTEIRO_TESTE");   // (tests: a fixed client position)
+        const int iw = g_img_w, ih = g_img_h;
+        if (g_gun_mira && !ponteiro_proprio() && iw > 0 && ih > 0 &&
+            (fixo ? sscanf(fixo, "%ld,%ld", &pt.x, &pt.y) == 2 : g_cursor_escondido && GetCursorPos(&pt) && ScreenToClient(g_wnd, &pt)))
+        {
+            const int px = pt.x - g_img_x, py = pt.y - g_img_y;
+            if (px >= 0 && py >= 0 && px < iw && py < ih)
+                point = (1u << 31) | (uint32_t)(px * 640 / iw) | ((uint32_t)(py * 480 / ih) << 10) | (24u << 19);
+        }
+    }
     if (g_menu || !(point >> 31) || style >= CROSSHAIR_ORIGINAL) return;
     if (g_sh < 0) sh_inicia();
     if (!g_prog_reticle) return;
@@ -2521,6 +2606,24 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
         glListBase(g_font);
         glColor3f(0.93f, 0.94f, 0.96f); glRasterPos2i(x + pad + 1, y + pad / 2 + g_font_base); glCallLists(n, GL_UNSIGNED_BYTE, g_fps_txt);
         glColor3f(1, 1, 1);
+    }
+    {   // a movie: the first new press only asks for a second one (filme_protege_pulo)
+        const DWORD ate = g_aviso_pular_ate;
+        if (ate && (LONG)(ate - GetTickCount()) > 0 && g_font && !g_menu)
+        {
+            static const char txt[] = "PRESS AGAIN TO SKIP";
+            const int n = (int)sizeof txt - 1, tw = g_fps_largura(txt), pad = 8, alt = g_font_alt;
+            const int x = ox + dw - tw - 2 * pad - 24, y = oy + dh - alt - pad - 24;
+            glViewport(0, 0, W, H); glDisable(GL_TEXTURE_2D);
+            glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, H, 0, -1, 1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+            glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(0.04f, 0.04f, 0.05f, 0.62f);
+            glBegin(GL_QUADS); glVertex2i(x, y); glVertex2i(x + tw + 2 * pad, y); glVertex2i(x + tw + 2 * pad, y + alt + pad); glVertex2i(x, y + alt + pad); glEnd();
+            glDisable(GL_BLEND);
+            glListBase(g_font);
+            glColor3f(0.93f, 0.94f, 0.96f); glRasterPos2i(x + pad, y + pad / 2 + g_font_base); glCallLists(n, GL_UNSIGNED_BYTE, txt);
+            glColor3f(1, 1, 1);
+        }
     }
     if (keybinds)
     {
@@ -3080,7 +3183,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         break;
     case WM_LBUTTONDOWN: if (!g_mouse_preso && !ponteiro_proprio()) prende_mouse(1); break;   // (a click with the pointer up is a menu click)
     case WM_MOUSEMOVE: if (g_menu_cursor) InvalidateRect(h, 0, FALSE); break;   // the pointer follows the mouse between game frames
-    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(ponteiro_proprio() || g_mouse_preso ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
+    case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(cursor_some() ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
     case WM_SIZE: case WM_MOVE:
         if (m == WM_SIZE && g_wnd_saida && LOWORD(lp) && HIWORD(lp)) SetWindowPos(g_wnd_saida, 0, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER | SWP_NOACTIVATE);
         if (g_mouse_preso) { prende_mouse(0); prende_mouse(1); }

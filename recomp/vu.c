@@ -17,8 +17,8 @@ uint32_t g_vu1_prog, g_vu1_kick;
 uint32_t g_vu1_code_ver = 1;   // muda a cada MPG no VU1 (invalida a escolha do microprograma traduzido)
 uint8_t g_vu0_code[4096], g_vu0_mem[4096], g_vu1_code[16384], g_vu1_mem[16384];
 
-static VU vu0 = { .mem = g_vu0_mem, .memmask = 0xFF, .code = g_vu0_code, .codemask = 511, .unit = 0 };
-static VU vu1 = { .mem = g_vu1_mem, .memmask = 0x3FF, .code = g_vu1_code, .codemask = 2047, .unit = 1 };
+static VU vu0 = { .vf[0][3] = 1.0f, .mem = g_vu0_mem, .memmask = 0xFF, .code = g_vu0_code, .codemask = 511, .unit = 0 };
+static VU vu1 = { .vf[0][3] = 1.0f, .mem = g_vu1_mem, .memmask = 0x3FF, .code = g_vu1_code, .codemask = 2047, .unit = 1 };
 unsigned long g_vu1_mpg, g_vu1_runs, g_vu1_instr, g_vu1_kicks, g_vu1_unknown, g_vu0_runs;
 void gfx_gif_path(int path, const uint8_t* qw, uint32_t count);
 void (*g_vu_gif_path)(int path, const uint8_t* qw, uint32_t count) = gfx_gif_path;
@@ -56,6 +56,25 @@ static void vu0_roda(uint32_t pc)
     }
     static int forca = -1; if (forca < 0) forca = getenv("RDA_VU1_INTERP") != 0;
     NatFn0 fn = forca ? 0 : vu0_nativo(g_vu0_code, (int)pc);
+    static int cmp0 = -1; if (cmp0 < 0) cmp0 = getenv("RDA_VU0_COMPARA_EXATO") != NULL;
+    if (fn && cmp0)
+    {   // RDA_VU0_COMPARA_EXATO=1: every native VU0 run is redone by the interpreter and compared bit for bit
+        // (memory, registers, Q/P/I/R, flags, cycle count); the interpreter's result stays
+        static VU a0, n0; static uint8_t m0[4096], mn[4096]; static unsigned long nc, nd;
+        a0 = vu0; memcpy(m0, g_vu0_mem, 4096);
+        fn(&vu0, (int)pc); n0 = vu0; memcpy(mn, g_vu0_mem, 4096);
+        vu0 = a0; memcpy(g_vu0_mem, m0, 4096);
+        vu_run0(&vu0, (int)pc);
+        const char* onde = memcmp(mn, g_vu0_mem, 4096) ? "memória"
+            : (memcmp(n0.vf, vu0.vf, sizeof vu0.vf) || memcmp(n0.vi, vu0.vi, sizeof vu0.vi) || memcmp(n0.acc, vu0.acc, sizeof vu0.acc)) ? "registradores"
+            : (memcmp(&n0.q, &vu0.q, 4) || memcmp(&n0.p, &vu0.p, 4) || memcmp(&n0.i, &vu0.i, 4) || n0.r != vu0.r) ? "Q/P/I/R"
+            : (n0.mac != vu0.mac || n0.status != vu0.status || n0.clip != vu0.clip || n0.mac_i != vu0.mac_i || n0.status_i != vu0.status_i || n0.clip_i != vu0.clip_i) ? "flags"
+            : n0.cyc != vu0.cyc ? "ciclos" : NULL;
+        nc++;
+        if (onde && nd++ < 20) LOG("[vu0-compara] programa %u: diferença em %s\n", pc, onde);
+        if (nc % 20000 == 0) LOG("[vu0-compara] %lu execuções comparadas, %lu com diferença\n", nc, nd);
+        g_vu0_nat_runs++; return;
+    }
     if (fn) { g_vu0_nat_runs++; fn(&vu0, (int)pc); return; }
     g_vu0_int_runs++;
     {
@@ -143,12 +162,33 @@ static int vu1_compara(void (*fn)(VU*, int), int pc)
     g_cmp_n[0] = g_cmp_n[1] = 0;
     g_cmp_lado = 0; fn(&vu1, pc);
     const uint32_t fim_nat[3] = { vu1.mac, vu1.status, vu1.clip };   // flags the next program will see
+    // RDA_VU1_COMPARA_EXATO=1: everything bit for bit (packets, VU memory, registers, Q/P, flags and the cycle
+    // count, which any change in the stall bookkeeping would move)
+    static int exato = -1; if (exato < 0) exato = getenv("RDA_VU1_COMPARA_EXATO") != NULL;
+    static VU nat; static uint8_t mem_nat[16384];
+    if (exato) { nat = vu1; memcpy(mem_nat, g_vu1_mem, 16384); }
     vu1 = antes; memcpy(g_vu1_mem, mem0, 16384);
     g_cmp_lado = 1; vu_run1(&vu1, pc);
     g_vu_gif_path = g_cmp_saida; nprog++;
     // compara: pacotes (o que importa para a imagem), depois memória e registradores
     const char* onde = 0; uint32_t off = 0;
-    if (g_cmp_n[0] != g_cmp_n[1]) onde = "tamanho dos pacotes";
+    if (exato)
+    {
+        if (g_cmp_n[0] != g_cmp_n[1] || memcmp(g_cmp_buf[0], g_cmp_buf[1], g_cmp_n[0])) onde = "pacotes (exato)";
+        else if (memcmp(mem_nat, g_vu1_mem, 16384))
+        {
+            onde = "memória (exato)";
+            for (off = 0; off < 16384 && mem_nat[off] == g_vu1_mem[off]; off++) {}
+            off &= ~3u; uint32_t a, b; memcpy(&a, mem_nat + off, 4); memcpy(&b, g_vu1_mem + off, 4);
+            LOG("[vu1-compara] memória: endereço %u (qw %u) nativo %08X interpretador %08X, antes %08X\n", off, off / 16, a, b, *(uint32_t*)(mem0 + off));
+        }
+        else if (memcmp(nat.vf, vu1.vf, sizeof vu1.vf) || memcmp(nat.vi, vu1.vi, sizeof vu1.vi) || memcmp(nat.acc, vu1.acc, sizeof vu1.acc)) onde = "registradores (exato)";
+        else if (memcmp(&nat.q, &vu1.q, 4) || memcmp(&nat.p, &vu1.p, 4) || memcmp(&nat.i, &vu1.i, 4) || nat.r != vu1.r) onde = "Q/P/I/R (exato)";
+        else if (nat.mac != vu1.mac || nat.status != vu1.status || nat.clip != vu1.clip || nat.mac_i != vu1.mac_i || nat.status_i != vu1.status_i || nat.clip_i != vu1.clip_i) onde = "flags (exato)";
+        else if (nat.cyc != vu1.cyc) { onde = "ciclos (exato)"; off = (uint32_t)(nat.cyc - vu1.cyc); }
+    }
+    if (onde) {}
+    else if (g_cmp_n[0] != g_cmp_n[1]) onde = "tamanho dos pacotes";
     else for (uint32_t k = 0; k < g_cmp_n[0]; k += 4)
     {   // diferença de arredondamento no último bit (float) ou de 1 unidade (inteiro) não muda a imagem: ignora
         uint32_t a, b; memcpy(&a, g_cmp_buf[0] + k, 4); memcpy(&b, g_cmp_buf[1] + k, 4);
@@ -307,6 +347,39 @@ static void unpack_store(VIF* f, VU* u, uint32_t qwaddr, const uint32_t v[4], in
     }
 }
 
+// The common UNPACK (no mask, no ROW addition, no filling write): each element's components go straight to VU
+// memory, the others stay as they are, exactly what unpack_store does then. The general loop below spent most
+// of the VU1 thread's VIF time on a division (n % wl, n / wl) and the mask lookup per component.
+static inline __attribute__((always_inline)) void unpack_rapido(VU* u, uint32_t addr, uint32_t num, uint32_t cl, uint32_t wl,
+                                                               const uint8_t* b, const int comps, const int bytes, const int usn)
+{
+    uint8_t* mem = u->mem; const uint32_t mm = u->memmask;
+    uint32_t row = addr, cyc = 0;
+    for (uint32_t n = 0; n < num; n++)
+    {
+        uint32_t* dst = (uint32_t*)(mem + ((row + cyc) & mm) * 16);
+        if (comps == 1)
+        {   // S: the one value in all four
+            uint32_t x;
+            if (bytes == 4) memcpy(&x, b, 4);
+            else if (bytes == 2) { uint16_t h; memcpy(&h, b, 2); x = usn ? h : (uint32_t)(int32_t)(int16_t)h; }
+            else x = usn ? b[0] : (uint32_t)(int32_t)(int8_t)b[0];
+            dst[0] = dst[1] = dst[2] = dst[3] = x;
+        }
+        else if (bytes == 4) memcpy(dst, b, 4 * comps);
+        else
+            for (int k = 0; k < comps; k++)
+            {
+                uint32_t x;
+                if (bytes == 2) { uint16_t h; memcpy(&h, b + 2 * k, 2); x = usn ? h : (uint32_t)(int32_t)(int16_t)h; }
+                else x = usn ? b[k] : (uint32_t)(int32_t)(int8_t)b[k];
+                dst[k] = x;
+            }
+        b += bytes * comps;
+        if (++cyc == wl) { cyc = 0; row += cl; }
+    }
+}
+
 static uint32_t do_unpack(VIF* f, const uint32_t* w, uint32_t avail)
 {
     VU* u = f->unit ? &vu1 : &vu0;
@@ -318,9 +391,38 @@ static uint32_t do_unpack(VIF* f, const uint32_t* w, uint32_t avail)
     if (avail < total_words) return 0;   // o pacote veio partido (raro)
     uint32_t bitpos = 0;
     uint32_t cl = f->cl ? f->cl : 1, wl = f->wl ? f->wl : 1;
-    for (uint32_t n = 0; n < f->num; n++)
+    static int geral = -1; if (geral < 0) geral = getenv("RDA_VIF_GERAL") != NULL;   // RDA_VIF_GERAL=1: always the general loop
+    // RDA_VIF_CONFERE=1: every fast UNPACK is redone by the general loop and the VU memory compared byte for byte
+    static int confere = -1; if (confere < 0) confere = getenv("RDA_VIF_CONFERE") != NULL;
+    static uint8_t c_antes[2][16384], c_rapido[2][16384]; static unsigned long c_n[2], c_dif[2];
+    const size_t c_tam = (size_t)(u->memmask + 1) * 16; int conferir = 0;
+    if (!geral && !f->mskflag && f->mode == 0 && cl >= wl && vl != 3)
     {
-        uint32_t cyc = n % wl;
+        if (confere) memcpy(c_antes[f->unit], u->mem, c_tam);
+        const uint32_t addr = f->addr, num = f->num;
+        const int usn = f->usn;
+#define UNP(c, by) (usn ? unpack_rapido(u, addr, num, cl, wl, b, c, by, 1) : unpack_rapido(u, addr, num, cl, wl, b, c, by, 0))
+        switch (vn * 4 + vl)
+        {
+        case 0: unpack_rapido(u, addr, num, cl, wl, b, 1, 4, 0); break;
+        case 1: UNP(1, 2); break;
+        case 2: UNP(1, 1); break;
+        case 4: unpack_rapido(u, addr, num, cl, wl, b, 2, 4, 0); break;
+        case 5: UNP(2, 2); break;
+        case 6: UNP(2, 1); break;
+        case 8: unpack_rapido(u, addr, num, cl, wl, b, 3, 4, 0); break;
+        case 9: UNP(3, 2); break;
+        case 10: UNP(3, 1); break;
+        case 12: unpack_rapido(u, addr, num, cl, wl, b, 4, 4, 0); break;
+        case 13: UNP(4, 2); break;
+        case 14: UNP(4, 1); break;
+        }
+#undef UNP
+        if (!confere) { f->pending = 0; return total_words; }
+        memcpy(c_rapido[f->unit], u->mem, c_tam); memcpy(u->mem, c_antes[f->unit], c_tam); conferir = 1;
+    }
+    for (uint32_t n = 0, cyc = 0, linha = 0; n < f->num; n++, cyc = cyc + 1 == wl ? 0 : cyc + 1, linha += !cyc)
+    {
         int filling = cl < wl && cyc >= cl;
         uint32_t v[4] = { 0, 0, 0, 0 };
         int cnt = comps;
@@ -346,8 +448,15 @@ static uint32_t do_unpack(VIF* f, const uint32_t* w, uint32_t avail)
                 if (vn == 0) { v[1] = v[2] = v[3] = v[0]; cnt = 4; }   // S: replica
             }
         }
-        uint32_t qa = cl >= wl ? f->addr + (n / wl) * cl + cyc : f->addr + n;
+        uint32_t qa = cl >= wl ? f->addr + linha * cl + cyc : f->addr + n;
         unpack_store(f, u, qa, v, cnt, (int)cyc, filling);
+    }
+    if (conferir)
+    {
+        c_n[f->unit]++;
+        if (memcmp(c_rapido[f->unit], u->mem, c_tam) && c_dif[f->unit]++ < 10)
+            LOG("[vif%d] UNPACK rápido diferente do geral: cmd %02X num %u cl %u wl %u usn %u endereço %u\n", f->unit, f->cmd, f->num, cl, wl, f->usn, f->addr);
+        if (c_n[f->unit] % 200000 == 0) LOG("[vif%d] UNPACK conferidos %lu, diferentes %lu\n", f->unit, c_n[f->unit], c_dif[f->unit]);
     }
     f->pending = 0;
     return total_words;

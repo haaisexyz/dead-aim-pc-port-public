@@ -47,6 +47,12 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
 
+### What's new in Alpha 1.4.3
+
+- **Fewer FPS drops in busy rooms and fights.** The work that draws the 3D models (the PS2's VU1 unit) takes about half the time it did. In the heaviest room tested, that thread went from 81% to 40% busy, and the frames that took two screen refreshes went from 13–44 per 10 seconds to none. The image is the same: every room of stages 1–4 was checked against the old code, bit for bit.
+- **Movies no longer skip on their own.** The game ends a movie about a second in if any button counts as held down. A controller trigger or button that reports a press at rest, or a stuck key, skipped every movie. Now a button that is already down does not count. To skip a movie, press twice: the first press shows **PRESS AGAIN TO SKIP** in the bottom-right corner, and a second press within 3 seconds skips it. Reported in [#13](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/13).
+- **Light gun mode (`lightgun=1`): the Windows cursor is hidden and the crosshair shows.** The cursor stayed visible and blinked over the game, and the game draws no sight of its own in GunCon mode. Now the cursor hides while the game window is in front, and the port draws the crosshair where the gun points, with the style, color and size from **F1**. **Original** draws a cross, and **Off** leaves the screen clean for guns with their own sight. Reported in [#14](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/14).
+
 ### What's new in Alpha 1.4.2
 
 The game is fully playable from start to finish and has been tested by more than one person. **Some bugs remain**, and fixes keep coming.
@@ -163,6 +169,12 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.4.3
+
+- **Menos quedas de FPS em salas cheias e lutas.** O trabalho que desenha os modelos 3D (a unidade VU1 do PS2) leva cerca de metade do tempo de antes. Na sala mais pesada testada, essa thread caiu de 81% para 40% de ocupação, e os quadros que levavam duas atualizações da tela caíram de 13–44 a cada 10 segundos para nenhum. A imagem é a mesma: todas as salas dos estágios 1 a 4 foram comparadas com o código antigo, bit a bit.
+- **Os filmes não pulam mais sozinhos.** O jogo encerra um filme cerca de um segundo depois de começar se algum botão contar como apertado. Um gatilho ou botão de controle que acusa aperto em repouso, ou uma tecla presa, pulava todos os filmes. Agora um botão que já estava apertado não conta. Para pular um filme, aperte duas vezes: o primeiro aperto mostra **PRESS AGAIN TO SKIP** no canto inferior direito, e um segundo aperto em até 3 segundos pula. Relatado no [#13](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/13).
+- **Modo de light gun (`lightgun=1`): o cursor do Windows some e a mira aparece.** O cursor ficava visível e piscando sobre o jogo, e o próprio jogo não desenha mira no modo GunCon. Agora o cursor some enquanto a janela do jogo está na frente, e o port desenha a mira onde a arma aponta, com o estilo, a cor e o tamanho do **F1**. **Original** desenha uma cruz, e **Off** deixa a tela limpa para armas com mira própria. Relatado no [#14](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/14).
 
 ### Novidades da Alpha 1.4.2
 

@@ -58,6 +58,8 @@ VU_FN_PEQ void flag_push(int tipo)
     V->fl[i].mac = V->mac_i; V->fl[i].status = V->status_i; V->fl[i].clip = V->clip_i;
 }
 static void fdiv_inicia(float v, int ciclos) { if (V->q_on) { if (V->q_rdy > V->cyc) V->cyc = V->q_rdy; V->prox = 0; amadurece(); } V->q_pend = v; V->q_rdy = V->cyc + ciclos; V->q_on = 1; if (V->q_rdy < V->prox) V->prox = V->q_rdy; }
+// translated code keeps the cycle counter in a local: hand it over and take back the stalled one
+static inline uint64_t fdiv_n(uint64_t cyc, float v, int ciclos) { V->cyc = cyc; fdiv_inicia(v, ciclos); return V->cyc; }
 static void efu_inicia(float v, int ciclos) { if (V->p_on) { if (V->p_rdy - 1 > V->cyc) V->cyc = V->p_rdy - 1; V->p = V->p_pend; V->p_on = 0; } V->p_pend = v; V->p_rdy = V->cyc + ciclos; V->p_on = 1; if (V->p_rdy < V->prox) V->prox = V->p_rdy; }
 
 // histórico das escritas em VI (desvio condicional logo após a escrita lê o valor antigo, como no hardware)

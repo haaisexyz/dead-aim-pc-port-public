@@ -74,7 +74,22 @@ static void ring_init(Ring* r)
 #ifdef _WIN32
 static void wake_r(Ring* r) { SetEvent(r->ev); }
 static void wait_r(Ring* r)
-{   // announce the sleep before the last look at the ring (the producer looks at dorme after publishing head)
+{   // A short spin first (RDA_FILA_GIRO_US, default 50 µs): in a heavy room the VU1 thread hands the GS a packet every
+    // few microseconds, the GS drained each one and went to sleep, and every next packet paid a SetEvent (17% of the
+    // VU1 thread). Staying awake that long lets the producer skip the kernel call; a longer gap still sleeps.
+    static int giro_us = -1; static LONGLONG por_us;
+    if (giro_us < 0) { const char* e = getenv("RDA_FILA_GIRO_US"); LARGE_INTEGER fq; QueryPerformanceFrequency(&fq); por_us = fq.QuadPart / 1000000 ? fq.QuadPart / 1000000 : 1; giro_us = e ? atoi(e) : 50; }
+    if (giro_us > 0)
+    {
+        LARGE_INTEGER t0, t; QueryPerformanceCounter(&t0);
+        for (unsigned i = 1;; i++)
+        {
+            if (__atomic_load_n(&r->head, __ATOMIC_ACQUIRE) != r->tail) return;
+            __builtin_ia32_pause();
+            if (!(i & 15)) { QueryPerformanceCounter(&t); if (t.QuadPart - t0.QuadPart > giro_us * por_us) break; }
+        }
+    }
+    // announce the sleep before the last look at the ring (the producer looks at dorme after publishing head)
     __atomic_store_n(&r->dorme, 1, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&r->head, __ATOMIC_SEQ_CST) == r->tail) WaitForSingleObject(r->ev, 2);
     __atomic_store_n(&r->dorme, 0, __ATOMIC_RELAXED);
