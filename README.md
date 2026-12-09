@@ -4,11 +4,11 @@
 
 > **⚠️ ALPHA 1.4.1 — EXPECT BUGS**
 >
-> This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues, and bugs that block progress are possible. The full campaign is still being tested.
+> This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues are possible. The game is fully playable from start to finish and has been tested by more than one person. **Some bugs remain**, and fixes keep coming.
 >
 > **⚠️ ALPHA 1.4.1 — ESPERE ENCONTRAR BUGS**
 >
-> Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos, falhas de imagem ou som e bugs que impeçam o progresso. A campanha completa ainda está em teste.
+> Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos e falhas de imagem ou som. O jogo já é inteiramente jogável do começo ao fim e foi testado por mais de uma pessoa. **Ainda há alguns bugs**, e as correções continuam.
 
 ### Official video / Vídeo oficial
 
@@ -46,6 +46,15 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in Alpha 1.4.2
+
+The game is fully playable from start to finish and has been tested by more than one person. **Some bugs remain**, and fixes keep coming.
+
+- **Mouse turns the pages of documents picked up from the floor** (modern mode). Clicks used to aim or fire there, so the pages never turned. Left click, the wheel and right click now work as in the inventory's FILE reader. Reported in [#12](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/12).
+- **Keyboard works on the game's own screens in Classic mode (PS2).** E, Space and Enter did nothing on GET ITEM (YES / NO), the document reader and the floor map. Now they confirm, **A/D** or the arrow keys choose, and **Esc** backs out. Reported in [#12](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/12).
+- **GET ITEM keeps the new look until it closes** (modern mode). After taking a weapon, key, key item or ammo, the old wooden screen flashed while the screen closed or the item's model loaded.
+- **The typewriter's save screen keeps the new look when it opens and closes.** The old "Save Games / Now checking memory card" screen showed for a few frames at both ends.
 
 ### What's new in Alpha 1.4.1
 
@@ -155,6 +164,15 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
 
+### Novidades da Alpha 1.4.2
+
+O jogo já é inteiramente jogável do começo ao fim e foi testado por mais de uma pessoa. **Ainda há alguns bugs**, e as correções continuam.
+
+- **O mouse vira as páginas dos documentos pegos do chão** (modo moderno). Ali os cliques miravam ou atiravam, e as páginas não viravam. Clique esquerdo, roda e clique direito agora funcionam como no leitor FILE do inventário. Relatado no [#12](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/12).
+- **O teclado funciona nas telas do próprio jogo no modo Clássico (PS2).** E, Espaço e Enter não faziam nada no GET ITEM (YES / NO), no leitor de documentos e no mapa. Agora confirmam, **A/D** ou as setas escolhem, e **Esc** volta. Relatado no [#12](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/12).
+- **O GET ITEM mantém o visual novo até fechar** (modo moderno). Depois de pegar uma arma, chave, item-chave ou munição, a tela antiga de madeira aparecia enquanto a tela fechava ou o modelo do item carregava.
+- **A tela de salvar da máquina de escrever mantém o visual novo ao abrir e ao fechar.** A tela antiga "Save Games / Now checking memory card" aparecia por alguns quadros nas duas pontas.
+
 ### Novidades da Alpha 1.4.1
 
 - **O teclado voltou a funcionar na tela de pegar item.** Desde a 1.4.0, E, Espaço e Enter não faziam nada na tela GET ITEM (por exemplo, o mapa da primeira sala). Agora E, Espaço e Enter confirmam, **A/D** ou as setas trocam entre YES e NO, e **Esc** volta.
@@ -222,7 +240,7 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Tela cheia sem bordas em 16:9, apresentação por Direct3D 12 ou Direct3D 11, FSR 1.0 e NVIDIA Image Scaling.
 - Preparação local dos programas das unidades vetoriais na primeira compilação.
 
-A campanha completa ainda está em teste. O suporte à GunCon 2 é experimental: adicione `lightgun=1` ao `config/rda.ini` para dispositivos que movem o ponteiro do Windows (clique esquerdo é o gatilho, direito é A, central é B e lateral é C). A interpolação acima de 60 FPS está fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
+O suporte à GunCon 2 é experimental: adicione `lightgun=1` ao `config/rda.ini` para dispositivos que movem o ponteiro do Windows (clique esquerdo é o gatilho, direito é A, central é B e lateral é C). A interpolação acima de 60 FPS está fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
 
 ### Código-fonte e créditos
 

@@ -618,17 +618,19 @@ static void grava_glitch_auto(void)
     snprintf(g_dump_req_path, sizeof g_dump_req_path, "%s\\logs\\glitch_auto.gsd", g_root);
     gs_dump_pedir(8);
 }
+int tela_classica(void);   // mods.c: classic mode, the game's own GET ITEM / file reader / floor map is up
 static int em_jogo_agora(void)
 {   // o jogo entregou comandos ao jogador nos últimos VSyncs: está no jogo (fora de menus)
     extern unsigned long g_vsync_count;
     if (pega_visivel()) return 0;   // GET ITEM: a menu, even while the game still hands the player commands
+    if (fv_nativo() || mv_nativo() || tela_classica()) return 0;   // a file read from the floor: the reader, not play
     return g_pc_em_jogo_vs && g_vsync_count - g_pc_em_jogo_vs < 4;
 }
 
 static int em_menu_firme(void)
 {
     extern unsigned long g_vsync_count;
-    if (pega_visivel()) return 1;
+    if (pega_visivel() || fv_nativo() || mv_nativo() || tela_classica()) return 1;
     return !g_pc_em_jogo_vs || g_vsync_count - g_pc_em_jogo_vs >= 15;
 }
 // ---- mouse in the game's own menus ----

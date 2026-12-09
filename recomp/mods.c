@@ -380,8 +380,11 @@ void mod_antes_comandos(uint32_t jogador)
         uint32_t cena = rd32(0x2DE130 + 60), est = ok_end(cena) ? rd32(cena + 4) : 0;
         // 0x2DE188: 1 while the inventory/status screen is open. The game keeps handing commands to the player
         // there, so without this the keys stayed player actions and WASD/arrows could not move the cursor.
+        // A file picked up from the floor opens the reader (file_view) outside the inventory: 0x2DE188 stays 0 and the
+        // game keeps handing commands to the player, so clicks went to aim/fire and the pages never turned.
+        extern int fv_nativo(void), mv_nativo(void), tela_classica(void);
         int controlavel = est != 3 && rd32(g_jogador + 5064) == 0 && rd32(g_jogador + 4864) != 0 && rd32(g_jogador + 4868) != 0 &&
-                          rd32(0x2DE188) == 0;
+                          rd32(0x2DE188) == 0 && !fv_nativo() && !mv_nativo() && !tela_classica();
         if (controlavel) g_pc_em_jogo_vs = g_vsync_count;
         static int logged = -1, candidate = -1, logging = -1;
         static unsigned long changed_at;
@@ -1037,6 +1040,7 @@ volatile unsigned long g_carga_v;
 volatile int g_carga_cmd;   // pointer -> list: (kind << 8) | entry (0..6 a slot, 0x10 | 1 YES, 0x10 | 0 NO)
 volatile int g_carga_modo = 0x10;   // the list's mode: 0x10 load (the title), 8 save (a save point in play)
 volatile unsigned long g_salvar_v;  // last VSync the save list (mode 8) ran, in any phase
+static unsigned long g_salvar_entrada_v;   // the last VSync the list read its input (carga_gancho)
 static void carga_gancho(Ctx* c)
 {
     const uint32_t o = c->r[4].uw, palavra = c->r[5].uw;
@@ -1046,6 +1050,7 @@ static void carga_gancho(Ctx* c)
         if (t && rd32(o + 0x97C) == 0x10) wr32(o + 0x97C, 8);
     }
     const uint32_t modo = rd32(o + 0x97C);
+    g_salvar_entrada_v = g_vsync_count;
     {   // RDA_CARGA_LOG=1: the list's state whenever it changes, and every command word with a button in it
         static int lg = -1; static uint32_t ant[6]; if (lg < 0) lg = getenv("RDA_CARGA_LOG") != NULL;
         const uint32_t ag[6] = { modo, rd32(o + 0x95C), rd32(o + 0x964), rd32(o + 0x930), rd32(o + 0x944), rd32(o + 0x948) };
@@ -1054,8 +1059,9 @@ static void carga_gancho(Ctx* c)
             fprintf(stderr, "[carga] v%lu modo %X lista %u fase %d cursor %d prompt %u sim %u palavra %08X\n", g_vsync_count, ag[0], ag[1], (int)ag[2], (int)ag[3], ag[4], ag[5], pw),
             memcpy(ant, ag, sizeof ag);
     }
-    if (modo >= 8 && modo <= 0xC)
-    {   // saving (a save point in play, or the clear data after the ending's RESULTS): 8 the list, 9-B writing, C
+    const int salvar_agora = g_vsync_count - __atomic_load_n(&g_titulo_v, __ATOMIC_ACQUIRE) > 4;   // in play (not the title)
+    if ((modo >= 8 && modo <= 0xC) || (modo >= 5 && modo <= 7 && salvar_agora))
+    {   // saving (5..7: the card checked before the list) (a save point in play, or the clear data after the ending's RESULTS): 8 the list, 9-B writing, C
         // "Saving the data complete. Press START" -- the same list, drawn by the port as SAVE GAME. Stamped in every phase, so the
         // port's panel stays up while the card is checked and written (the game's own art never shows through).
         if (g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) > 30) g_carga_viu_lista = 0;   // a new visit
@@ -1065,7 +1071,7 @@ static void carga_gancho(Ctx* c)
             fprintf(stderr, "[salvar] v%lu lista %u fase %d cursor %d prompt %u sim %u\n", g_vsync_count, rd32(o + 0x95C),
                     (int)rd32(o + 0x964), (int)rd32(o + 0x930), rd32(o + 0x944), rd32(o + 0x948));
     }
-    g_carga_modo = (int)modo;
+    g_carga_modo = modo >= 5 && modo <= 7 && salvar_agora ? 8 : (int)modo;
     if (modo == 0xC && rd32(o + 0x95C) == 1)
     {   // saved: the game waits for START only; decide (cross, Enter, a click) leaves too
         const int cmd = __atomic_exchange_n(&g_carga_cmd, 0, __ATOMIC_ACQ_REL);
@@ -1113,6 +1119,7 @@ static void carga_gancho(Ctx* c)
 // pega_em). +0x10E8 the ammo boxes carried (LIMIT), +0x10F4 the item's id.
 volatile int g_pega_sim, g_pega_caixas, g_pega_item;
 volatile unsigned long g_pega_v, g_pega_tela_v;
+static unsigned long g_pega_entrada_v;   // the last VSync get_item read its input (pega_gancho)
 volatile int g_pega_cmd;   // pointer -> the screen: (kind << 8) | 1 YES / 0 NO (decide / back also answer its messages)
 static void pega_gancho(Ctx* c)
 {
@@ -1126,6 +1133,7 @@ static void pega_gancho(Ctx* c)
                                     rd32(o + 0x10E0), rd32(o + 0x10E4), pergunta, rd32(o + 0xFB0), rd32(o + 0xFB4), rd32(o + 0x10F4)), ant = k; }
     g_pega_caixas = (int)rd32(o + 0x10E8); g_pega_item = (int)rd32(o + 0x10F4);
     __atomic_store_n(&g_pega_tela_v, g_vsync_count, __ATOMIC_RELEASE);
+    g_pega_entrada_v = g_vsync_count;
     if (ok_end(palavra))
     {   // the keyboard (E / Space / Enter decide, Esc back, A / D or arrows YES / NO): get_item is not called through
         // the command dispatcher (0x1C6A90), so its word gets the keyboard's presses here
@@ -1153,9 +1161,44 @@ static void pega_gancho(Ctx* c)
     g_pega_sim = rd32(o + 0x10E0) == 1;
     __atomic_store_n(&g_pega_v, g_vsync_count, __ATOMIC_RELEASE);
 }
+// classic mode: the game's own GET ITEM, file reader or floor map is up. The game still hands the player commands
+// there, so without this the keys and clicks stayed player actions (E did not answer YES / NO, pages did not turn).
+volatile unsigned long g_tela_classica_v;
+int tela_classica(void) { const unsigned long v = __atomic_load_n(&g_tela_classica_v, __ATOMIC_ACQUIRE); return v && g_vsync_count - v <= 4; }
+// get_item's other per-frame function (vfunc_4 0x1C43D4): it runs while the screen is up even when vfunc_8 (its
+// input, pega_gancho) does not, e.g. while a weapon's or a key's model comes in and while the screen closes. Without
+// it the port's frame went away and the game's wooden GET ITEM showed (weapons, keys, key items).
+static void pega_tela_gancho(Ctx* c)
+{
+    const uint32_t o = c->r[4].uw;
+    if (!ok_end(o) || !ok_end(o + 0x1100) || rd32(o + 0x798) != 0x2F7B58u) return;
+    {   static int lg = -1; static unsigned long ant; if (lg < 0) lg = getenv("RDA_PEGA_LOG") != NULL;
+        if (lg && g_vsync_count - g_pega_entrada_v > 1 && g_vsync_count != ant)
+            fprintf(stderr, "[pega] v%lu tela sem entrada: estado %u fb0 %u fb4 %u item %u\n", g_vsync_count, rd32(o + 0x79C), rd32(o + 0xFB0), rd32(o + 0xFB4), rd32(o + 0x10F4)), ant = g_vsync_count; }
+    __atomic_store_n(&g_pega_tela_v, g_vsync_count, __ATOMIC_RELEASE);
+}
 int pega_pergunta(void) { const unsigned long v = __atomic_load_n(&g_pega_v, __ATOMIC_ACQUIRE); return v && g_vsync_count - v <= 4; }
 // the GET ITEM screen is up (any state: the question, its messages, the model loading, closing)
 int pega_visivel(void) { const unsigned long v = __atomic_load_n(&g_pega_tela_v, __ATOMIC_ACQUIRE); return v && g_vsync_count - v <= 4; }
+// menu_save's per-frame function (vfunc_4 0x1AA7B8): it runs while the screen fades in and out, when its input
+// (vfunc_8, carga_gancho) does not; without this the game's own Save Games art showed for a few frames at both ends.
+static void salvar_tela_gancho(Ctx* c)
+{
+    const uint32_t o = c->r[4].uw;
+    if (!ok_end(o) || !ok_end(o + 0x980) || rd32(o + 0x798) != 0x2F7628u) return;
+    const uint32_t modo = rd32(o + 0x97C);
+    {   static int lg = -1; static unsigned long ant; if (lg < 0) lg = getenv("RDA_SALVAR_LOG") != NULL;
+        if (lg && g_vsync_count - g_salvar_entrada_v > 1 && g_vsync_count != ant)
+            fprintf(stderr, "[salvar] v%lu tela sem entrada: modo %X lista %u fase %d\n", g_vsync_count, modo, rd32(o + 0x95C), (int)rd32(o + 0x964)), ant = g_vsync_count; }
+    // 5..7: the memory card checked before the list (in play only: the title's Load Games has its own rules)
+    const int no_titulo = g_vsync_count - __atomic_load_n(&g_titulo_v, __ATOMIC_ACQUIRE) <= 4;
+    if ((modo >= 8 && modo <= 0xC) || (modo >= 5 && modo <= 7 && !no_titulo))
+    {
+        if (g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) > 30) g_carga_viu_lista = 0;   // a new visit
+        if (modo < 8) g_carga_modo = 8;   // the panel says SAVE GAME / CHECKING SAVE DATA... (not the title's LOAD)
+        __atomic_store_n(&g_salvar_v, g_vsync_count, __ATOMIC_RELEASE);
+    }
+}
 static int salvar_ativo(void) { return g_vsync_count - __atomic_load_n(&g_salvar_v, __ATOMIC_ACQUIRE) <= 4; }
 int carga_nativa(void)
 {
@@ -1643,6 +1686,10 @@ void mods_inicia(void)
     // inventory, OPTION, Load/Save Games, the title, GET ITEM); without them the game draws and runs its own menus
     extern int g_classico;
     for (unsigned i = g_classico ? 10 : 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
+    // classic: GET ITEM and the file / map readers stay the game's, but their hooks still say they are up (mod_gancho_corpo)
+    g_cov[(0x001C43D4 >> 2) & 0xFFFFF] = 2;   // get_item's frame (pega_tela_gancho)
+    if (!g_classico) g_cov[(0x001AA7B8 >> 2) & 0xFFFFF] = 2;   // menu_save's frame (salvar_tela_gancho)
+    if (g_classico) { g_cov[(0x001C3F10 >> 2) & 0xFFFFF] = 2; g_cov[(0x001A8584 >> 2) & 0xFFFFF] = 2; g_cov[(0x001C25D8 >> 2) & 0xFFFFF] = 2; }
     g_cov[(0x001C6A90 >> 2) & 0xFFFFF] = 2;
     if (g_shoulder_aim)
         for (unsigned i = 0; i < sizeof shoulder_hooks / sizeof shoulder_hooks[0]; ++i)
@@ -1675,6 +1722,12 @@ void mod_gancho(Ctx* c, uint32_t a)
 }
 static void mod_gancho_corpo(Ctx* c, uint32_t a)
 {
+    extern int g_classico;
+    if (g_classico && (a == 0x001C3F10 || a == 0x001C43D4 || a == 0x001A8584 || a == 0x001C25D8))
+    {   // the game's own GET ITEM / file reader / floor map: nothing of the port's, only "a menu is up" (tela_classica)
+        __atomic_store_n(&g_tela_classica_v, g_vsync_count, __ATOMIC_RELEASE);
+        return;
+    }
     switch (a)
     {
     case 0x001C6A90: pc_menu_despacha(c); break;
@@ -1688,6 +1741,8 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x001A9CD0: carga_gancho(c); break;
     case 0x001B7588: titulo_gancho(c); break;
     case 0x001C3F10: pega_gancho(c); break;
+    case 0x001C43D4: pega_tela_gancho(c); break;
+    case 0x001AA7B8: salvar_tela_gancho(c); break;
     case 0x001D6F30: shoulder_motion(c); break;
     case 0x0022FCB4: shoulder_camera(c); break;
     case 0x00187D90:
