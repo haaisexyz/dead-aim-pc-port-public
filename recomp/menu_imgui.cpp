@@ -956,6 +956,8 @@ static void categoria(MenuCfg* c, int cat)
         {
             static const char* const r[] = { "Automatic", "1x  480p", "2x  960p", "3x  1440p", "4x  1920p" };
             if (l_escolha("Internal resolution", "Renders the 3D scene at a multiple of the original resolution. Automatic follows the window size.", c->res_int, r, 5)) c->aplicou(MENU_RENDER);
+            static const char* const dr[] = { "Off", "On" };
+            if (c->res_dinamica && l_escolha("Dynamic resolution", "When the graphics card cannot keep up, renders one step lower until it can, instead of slowing the game down. The resolution above is the maximum.", c->res_dinamica, dr, 2)) c->aplicou(MENU_RENDER);
             static const char* const a[] = { "Off", "FXAA", "SMAA" };
             if (l_escolha("Anti-aliasing", "Smooths jagged edges in the 3D scene. SMAA keeps more detail than FXAA.", c->aa_r, a, 3)) c->aplicou(MENU_RENDER);
             static const char* const d[] = { "Off", "Original", "Deband" };
@@ -1014,7 +1016,9 @@ static void categoria(MenuCfg* c, int cat)
             static const char* const m[] = { "Windowed", "Borderless fullscreen" };
             if (l_escolha("Display mode", "Borderless fullscreen covers the monitor at its current resolution. F11 or Alt+Enter also switch.", c->fs, m, 2)) c->aplicou(MENU_FS);
             static const char* const p[] = { "4:3  Original", "16:9  Widescreen" };
-            if (l_escolha("Aspect ratio", "16:9 widens the 3D view. Menus and movies keep their original proportions.", c->ws, p, 2)) c->aplicou(MENU_TELA);
+            if (l_escolha("Aspect ratio", "16:9 widens the 3D view. Menus and text keep their original proportions.", c->ws, p, 2)) c->aplicou(MENU_TELA);
+            static const char* const fm[] = { "Original", "Fullscreen", "Fullscreen (zoom)" };
+            if (c->filmes && l_escolha("Movies", "Original shows the movies in a 4:3 box with black bars. Fullscreen fills the screen with the whole picture. Zoom covers the screen and crops a little off the edges. With MOVIE CAPTION on, the bar under the picture stays visible for the captions.", c->filmes, fm, 3)) c->aplicou(MENU_TELA);
             ImGui::EndTable();
         }
         grupo("FRAME PACING");

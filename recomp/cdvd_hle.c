@@ -191,11 +191,11 @@ int cdvd_rpc(uint32_t sid, uint32_t fno, uint32_t send, uint32_t ssize, uint32_t
             static uint32_t st_pos, st_max = 0x50, st_on;
             uint32_t lbn = rd32(send), n = rd32(send + 4), buf = rd32(send + 8), cmd = rd32(send + 12);
             uint32_t r = 1;
-            { static int k; if (k++ < 40) LOG("[cdst] cmd %u setor=%u n=%u buf=%08X modo=%08X (envia %u, recebe %u)\n", cmd, lbn, n, buf, rd32(send + 16), ssize, rsize); }
+            { static int k; extern unsigned long g_vsync_count; if (k++ < 40 || RDA_ENV("RDA_CDST_LOG")) LOG("[cdst] cmd %u setor=%u n=%u buf=%08X modo=%08X (envia %u, recebe %u) pos %u vsync %lu\n", cmd, lbn, n, buf, rd32(send + 16), ssize, rsize, st_pos, g_vsync_count); }
             switch (cmd)
             {
             case 5: st_max = lbn ? lbn : 0x50; break;                               // StInit(setores do buffer, bancos)
-            case 1: st_pos = lbn; st_on = 1; if (RDA_ENV("RDA_TESTE_FILME") && (lbn < 158884 || lbn >= 158884 + 2048)) st_pos = 158884 + 3;   /* teste: primeiro filme do começo do MOVIE0 */    /* teste: o disco de teste só tem o começo do MOVIE0 */ LOG("[cdst] início no setor %u\n", lbn); break;   // StStart
+            case 1: st_pos = lbn; st_on = 1; if (RDA_ENV("RDA_TESTE_FILME") && (lbn < 158884 || lbn >= 158884 + 2048)) st_pos = 158884 + 3;   /* teste: primeiro filme do começo do MOVIE0 */    /* teste: o disco de teste só tem o começo do MOVIE0 */ LOG("[cdst] início no setor %u\n", lbn); { extern void filme_hd_inicio(unsigned); filme_hd_inicio(lbn); } break;   // StStart
             case 2:                                                                  // StRead: entrega n setores ao EE
             {
                 if (!st_on || !buf || !n) { r = 0; break; }
@@ -260,3 +260,5 @@ int disc_load_file(const char* name, uint8_t** data, uint32_t* size)
     *data = buf; *size = sz;
     return 1;
 }
+
+#include "filme_hd.inc"   /* pacote HD dos filmes (mods/movies) */

@@ -47,6 +47,15 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
 
+### What's new in Alpha 1.4.4
+
+- **Movies no longer end on their own after a hitch.** Even after 1.4.3, some movies stopped after about a second with nothing pressed. The real cause was the movie's sound: if the game paused for a moment, the sound and the picture waited for each other and the movie gave up. Now the sound skips ahead after 40 ms, and the movie keeps going. Reported in [#13](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/13).
+- **Dynamic resolution for weaker graphics cards.** When the graphics card can't keep up, the game itself used to slow down. Now the port lowers the internal resolution one step at a time and raises it again when the load drops. The scale chosen in **F1** is the ceiling. Turn it off with **F1 → Graphics → Dynamic resolution** or `resolucao_dinamica=0` in `rda.ini`. Reported in [#17](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/17).
+- **Faster texture uploads** in busy rooms (about a third less time for the GS work each frame).
+- **Full-screen movies and 16:9 menus.** New option **F1 → Display → Movies** (`filmes_tela_cheia=` 0 original, 1 fill the screen, 2 zoom); subtitles keep their bar. In 16:9, inventory icons and menu text are no longer stretched. Requested in [#16](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/16).
+- **Sharper movies.** The movie picture is enlarged with a smooth filter plus edge sharpening (strength with `RDA_FILME_NITIDEZ`, 0 to 1).
+- **The launcher no longer updates over a development folder** (a folder with `.git`), which could overwrite work in progress. Players' folders are not affected.
+
 ### What's new in Alpha 1.4.3
 
 - **Fewer FPS drops in busy rooms and fights.** The work that draws the 3D models (the PS2's VU1 unit) takes about half the time it did. In the heaviest room tested, that thread went from 81% to 40% busy, and the frames that took two screen refreshes went from 13–44 per 10 seconds to none. The image is the same: every room of stages 1–4 was checked against the old code, bit for bit.
@@ -169,6 +178,15 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da Alpha 1.4.4
+
+- **Os filmes não acabam mais sozinhos depois de uma travadinha.** Mesmo na 1.4.3, alguns filmes paravam depois de cerca de um segundo sem nada apertado. A causa real era o som do filme: se o jogo parava por um instante, o som e a imagem ficavam esperando um pelo outro e o filme desistia. Agora o som avança depois de 40 ms e o filme continua. Relatado no [#13](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/13).
+- **Resolução dinâmica para placas de vídeo mais fracas.** Quando a placa não dava conta, o próprio jogo ficava lento. Agora o port baixa a resolução interna um degrau por vez e volta a subir quando a carga diminui. A escala escolhida no **F1** é o teto. Para desligar: **F1 → Gráficos → Resolução dinâmica** ou `resolucao_dinamica=0` no `rda.ini`. Relatado no [#17](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/17).
+- **Envio de texturas mais rápido** em salas cheias (cerca de um terço a menos de tempo no trabalho do GS a cada quadro).
+- **Filmes em tela cheia e menus em 16:9.** Nova opção **F1 → Tela → Filmes** (`filmes_tela_cheia=` 0 original, 1 preencher a tela, 2 zoom); as legendas mantêm a faixa delas. Em 16:9, ícones do inventário e textos dos menus não ficam mais esticados. Pedido no [#16](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/16).
+- **Filmes mais nítidos.** A imagem dos filmes é ampliada com filtro suave e realce de bordas (força com `RDA_FILME_NITIDEZ`, de 0 a 1).
+- **O launcher não atualiza mais por cima de uma pasta de desenvolvimento** (pasta com `.git`), o que podia apagar trabalho em andamento. Pastas de jogadores não são afetadas.
 
 ### Novidades da Alpha 1.4.3
 

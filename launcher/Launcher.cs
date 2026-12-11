@@ -334,9 +334,18 @@ sealed class Updater
         }
     }
 
+    // A git checkout (the developer's folder) is never updated in place: the release copy would replace the
+    // uncommitted source (it happened twice, on 2026-12-09 and 2026-12-11).
+    public static bool IsDevFolder(string root)
+    {
+        string git = System.IO.Path.Combine(root, ".git");
+        return Directory.Exists(git) || File.Exists(git);
+    }
+
     public void Run()
     {
         if (!release.CanInstall) throw new InvalidOperationException("This release has no package to install.");
+        if (IsDevFolder(root)) throw new InvalidOperationException("This folder is a development checkout (.git): it is not updated in place.");
         Directory.CreateDirectory(Work);
         LauncherForm.CheckSpace(root, release.ZipSize * 4 / (1 << 20) + 64);
         Phase = 1;
@@ -783,7 +792,7 @@ class LauncherForm : Form
     {
         var u = update;
         if (u == null || Updating) return;
-        if (!u.CanInstall) { OpenUrl(u.Url); return; }
+        if (!u.CanInstall || Updater.IsDevFolder(root)) { OpenUrl(u.Url); return; }
         if (preparing || checking) return;
         updError = null;
         var up = new Updater(root, u, delegate { return closing; });
@@ -863,6 +872,7 @@ class LauncherForm : Form
                     prepError = null;
                     buildRequired = NeedsBuild();
                     if (updatedFrom != null && buildRequired && !autoPrepared) { autoPrepared = true; Prepare(); }
+                    if (!buildRequired && File.Exists(GameExe)) StartMovies();   // already built: HD movies can start now
                 }
             });
         });
@@ -1035,6 +1045,7 @@ class LauncherForm : Form
             File.WriteAllText(System.IO.Path.Combine(root, ".build", "built.txt"), identity);
             buildRequired = false;
             prepPct = 100; prepStep = "Ready";
+            StartMovies();
         }
         catch (Exception e) { if (!closing) prepError = e.Message; }
         finally
@@ -1071,6 +1082,83 @@ class LauncherForm : Form
     }
 
     // download with progress and SHA-256 check (three attempts); returns the local file
+    // HD movies: after the build, the 30 movies on the player's disc are upscaled 3x by AI (Real-ESRGAN, Vulkan)
+    // into mods\movies, in the background and at low priority; tools\filmes_hd.py pauses while the game runs and
+    // resumes where it stopped. Movies not yet converted play as on the disc. "filmes_hd=0" in rda.ini turns it off.
+    static readonly Pkg Esrgan = new Pkg("realesrgan-ncnn-vulkan-20220424-windows.zip", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip", 45474481, "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d");
+    static readonly Pkg Ffmpeg = new Pkg("ffmpeg-7.1.1-essentials_build.zip", "https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip", 92234348, "04861d3339c5ebe38b56c19a15cf2c0cc97f5de4fa8910e4d47e5e6404e4a2d4");
+    volatile string moviesNote; string moviesLog;
+    string MoviesNote()
+    {
+        if (moviesLog == null || !File.Exists(moviesLog)) return moviesNote;
+        try
+        {
+            string last = null;
+            using (var fs = new FileStream(moviesLog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var r = new StreamReader(fs))
+            { string l; while ((l = r.ReadLine()) != null) if (l.StartsWith("PROGRESS ") || l.StartsWith("ESPERA") || l.StartsWith("falhou")) last = l; }
+            if (last == null) return moviesNote;
+            if (last.StartsWith("ESPERA")) return "HD movies: paused while the game is open, they continue when you close it.";
+            if (last.StartsWith("falhou")) return "HD movies could not be made on this PC (details in .build\\movies.log). Movies play as on the disc.";
+            var p = last.Split(new[] { ' ' }, 4); long d, t;
+            if (p.Length == 4 && long.TryParse(p[1], out d) && long.TryParse(p[2], out t) && t > 0)
+                return d >= t ? null : "HD movies: upscaling your disc's movies by AI in the background (" + (100 * d / t) + "%). You can play meanwhile.";
+        }
+        catch { }
+        return moviesNote;
+    }
+
+    int moviesStarted;
+    void StartMovies()
+    {
+        if (Interlocked.Exchange(ref moviesStarted, 1) != 0) return;   // once per launcher session
+        var mt = new Thread(MoviesThread); mt.IsBackground = true; mt.Start();
+    }
+
+    void MoviesThread()
+    {
+        try
+        {
+            string movies = System.IO.Path.Combine(root, "mods", "movies");
+            if (File.Exists(System.IO.Path.Combine(movies, "pronto.txt"))) return;
+            string ini = System.IO.Path.Combine(root, "config", "rda.ini");
+            // AI movies are opt-in (filmes_hd=1): the result still looks like the disc (2003 CG at 640x352), not worth the download
+            if (!File.Exists(ini) || !File.ReadAllText(ini).Contains("filmes_hd=1")) return;
+            CheckSpace(root, 2500);   // ~1.2 GB of movies + frames of one movie at a time
+            string es = System.IO.Path.Combine(Tools, "realesrgan"), ff = System.IO.Path.Combine(Tools, "ffmpeg");
+            string esExe = System.IO.Path.Combine(es, "realesrgan-ncnn-vulkan.exe"), ffExe = System.IO.Path.Combine(ff, "bin", "ffmpeg.exe");
+            if (!File.Exists(esExe))
+            {
+                moviesNote = "HD movies: downloading the AI upscaler (45 MB)...";
+                string z = Download(Esrgan, 0, 0, "HD movies"), tmp = es + ".tmp";
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Unzip(z, tmp, null, 0, 0, "HD movies"); File.Delete(z);
+                if (Directory.Exists(es)) Directory.Delete(es, true);
+                Directory.Move(tmp, es);
+            }
+            if (!File.Exists(ffExe))
+            {
+                moviesNote = "HD movies: downloading the video tools (ffmpeg, 88 MB)...";
+                string z = Download(Ffmpeg, 0, 0, "HD movies"), tmp = ff + ".tmp";
+                if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                Unzip(z, tmp, null, 0, 0, "HD movies"); File.Delete(z);
+                if (Directory.Exists(ff)) Directory.Delete(ff, true);
+                Directory.Move(System.IO.Path.Combine(tmp, "ffmpeg-7.1.1-essentials_build"), ff);
+                Directory.Delete(tmp, true);
+            }
+            moviesNote = "HD movies: starting...";
+            moviesLog = System.IO.Path.Combine(root, ".build", "movies.log");
+            try { File.Delete(moviesLog); } catch { }
+            string py = System.IO.Path.Combine(Tools, "python", "python.exe");
+            var psi = new ProcessStartInfo(py, "-u \"" + System.IO.Path.Combine(root, "tools", "filmes_hd.py") + "\" --iso \"" + iso +
+                "\" --esrgan \"" + es + "\" --ffmpeg \"" + ffExe + "\" --saida \"" + movies + "\" --log \"" + moviesLog + "\"");
+            psi.WorkingDirectory = root; psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            var pr = Process.Start(psi);   // not waited for: it keeps going after the launcher closes
+            try { pr.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        }
+        catch (Exception e) { moviesNote = "HD movies were skipped: " + e.Message; }
+    }
+
     string Download(Pkg pkg, int from, int to, string step)
     {
         for (int attempt = 1; ; attempt++)
@@ -1523,6 +1611,7 @@ class LauncherForm : Form
         else if (iso == null && !checking) s = "Select your own disc image, or drop the .iso file on the pass.";
         else if (CanBoard && hover == "classic") s = "Classic mode: the original menus, HUD, crosshair, cameras and aiming, as on the PS2.";
         else if (CanBoard && classicMode) s = "Classic mode is on: the game's original menus, HUD and cameras. Press F1 in game for options.";
+        else if (CanBoard && MoviesNote() != null) s = MoviesNote();
         else if (CanBoard) s = "Settings are saved automatically. Press F1 in game for the full options menu.";
         else if (Ready && prepError == null) s = "Preparation builds from your disc and may download up to 290 MB of build tools.";
         if (string.IsNullOrEmpty(s)) return;
@@ -1751,8 +1840,9 @@ class LauncherForm : Form
             if (can && !hot) fill = Color.FromArgb(fill.R + (int)(18 * pulse), fill.G, fill.B);
             using (var b = new SolidBrush(Color.FromArgb(A(255), fill))) g.FillRectangle(b, r);
             using (var p = new Pen(Color.FromArgb(A(120), 255, 220, 200), 1f)) g.DrawRectangle(p, r.X + 3, r.Y + 3, r.Width - 6, r.Height - 6);
-            string big = !u.CanInstall ? "GET THE UPDATE" : updError != null ? "TRY AGAIN" : "UPDATE NOW";
-            string small = !u.CanInstall ? "opens the download page" :
+            bool dev = Updater.IsDevFolder(root);
+            string big = !u.CanInstall || dev ? "GET THE UPDATE" : updError != null ? "TRY AGAIN" : "UPDATE NOW";
+            string small = dev ? "dev folder (.git): opens the download page" : !u.CanInstall ? "opens the download page" :
                            (u.ZipSize / 1048576.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " MB  ·  keeps your saves";
             using (var f = F(Label, 20, FontStyle.Bold)) using (var b = new SolidBrush(Color.FromArgb(A(255), Color.White)))
                 g.DrawString(big, f, b, r.X + r.Width / 2, r.Y + 7 + (hot ? -1 : 0), c);

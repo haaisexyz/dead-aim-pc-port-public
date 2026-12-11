@@ -671,6 +671,20 @@ static void pump_interrupts(void)
     }
     else { next += 1.0 / 60; if (t > next + 0.1) next = t + 1.0 / 60; }
     g_vsync_count++;
+    {   // test: RDA_PAUSA_TESTE="1500:120,1560:80" stalls the game thread that many ms at those VSyncs (a host hitch)
+        static const char* e = (const char*)1; if (e == (const char*)1) e = getenv("RDA_PAUSA_TESTE");
+        for (const char* q = e; q && *q; )
+        {
+            unsigned long v = strtoul(q, (char**)&q, 10), ms = 100;
+            if (*q == ':') ms = strtoul(q + 1, (char**)&q, 10);
+            if (v == g_vsync_count) { fprintf(stderr, "[teste] pausa de %lu ms no VSync %lu\n", ms, v);
+#ifdef _WIN32
+                Sleep(ms);
+#endif
+            }
+            if (*q == ',') q++; else break;
+        }
+    }
     {   // Progressive output (PCSX2 "no interlace" patch for SLUS-20669, as a per-VSync write like a pnach):
         // the game keeps a full-height display buffer instead of squeezing every frame into 224-line fields
         // with a line blend, which halved the vertical resolution of everything (text looked blurred).
@@ -680,6 +694,8 @@ static void pump_interrupts(void)
     {   // 0x2DE188: the inventory/status screen is open (the load/save screens reuse its background texture)
         extern volatile int g_inventario_aberto;
         __atomic_store_n(&g_inventario_aberto, rd32(0x2DE188) != 0, __ATOMIC_RELAXED);
+        extern volatile int g_legendas_filme;   // MOVIE CAPTION (win_main.c: fullscreen movies keep the captions' bar)
+        __atomic_store_n(&g_legendas_filme, rd32(0x2DDFB8) != 0, __ATOMIC_RELAXED);
     }
     {   // ritmo do jogo (CTaskVSync, estrutura em 0x294558): passo da lógica em VSyncs (0x294350) por VSync
         extern unsigned long g_passo_hist[8];
@@ -693,7 +709,7 @@ static void pump_interrupts(void)
             if (!tsc_ms) { LARGE_INTEGER f, c0, c1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c0); uint64_t r0 = __builtin_ia32_rdtsc(); do QueryPerformanceCounter(&c1); while ((c1.QuadPart - c0.QuadPart) * 200 < f.QuadPart); tsc_ms = (double)(__builtin_ia32_rdtsc() - r0) * 1000.0 * f.QuadPart / ((c1.QuadPart - c0.QuadPart) * 1000.0) / 1000.0; }
             if (p >= 2 && p != ant && n < 200) { n++; LOG("[lento] vsync %lu: o quadro da lógica levou %u VSyncs (setores do disco lidos desde o último: %lu) | último VSync: VU0 %.1f ms, VU1 %.1f ms, esperando o desenho %.1f ms, GS ocupado %.1f ms, total %.1f ms\n",
                 g_vsync_count, p, g_cd_setores - cd_ant, (g_t_vu0 - v0a) / tsc_ms, (g_t_vu1 - v1a) / tsc_ms, (g_t_cap - capa) / tsc_ms, (g_t_gs - gsa) / tsc_ms, (tsc - tsca) / tsc_ms); }
-            if (p >= 2 && p != ant) cd_ant = g_cd_setores;
+            if (p >= 2 && p != ant) { cd_ant = g_cd_setores; extern volatile unsigned long g_logica_lenta; g_logica_lenta++; }   // gs_gl.c: dynamic resolution
             v0a = g_t_vu0; v1a = g_t_vu1; capa = g_t_cap; gsa = g_t_gs; tsca = tsc;
             ant = p;
         }

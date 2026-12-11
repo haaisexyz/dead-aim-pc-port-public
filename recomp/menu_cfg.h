@@ -11,7 +11,9 @@ typedef struct
     float* mouse_sens; int *mouse_inv, *mouse_on, *bot_esq, *bot_dir;   // bot_*: índice em bot_nomes
     int *volume, *fps_on, *ws, *fs, *escala, *nitidez, *aa, *vsync, *threads, *vu1par, *entrel;
     int *res_int, *aa_r, *dith, *brilho, *contraste, *gama, *texturas_hd;
+    int *res_dinamica;               // lower the internal resolution while the GPU cannot keep up (gs_gl.c port_drs_fim)
     int *aim_laser;
+    int *filmes;                     // movies: 0 original, 1 fill the screen, 2 zoom (win_main.c filme_cheio)
     int *crosshair_style, *crosshair_color, *crosshair_size;
     int *modern_look, *dx_sharpen;   // saída Direct3D: pós-processamento moderno e nitidez
     int *interp;                     // quadros intermediários (acima de 60 FPS)

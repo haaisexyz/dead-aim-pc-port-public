@@ -406,6 +406,7 @@ volatile int gsgl_cfg_escala = 0, gsgl_cfg_aa = 0, gsgl_cfg_dith = 0, gsgl_cfg_b
 volatile int gsgl_cfg_wide;
 int gsgl_layout_wide;
 #define GSGL_ESCALA_MAX 4   // a imagem lida da placa cabe nos buffers da janela até 4x (2560 x 2048)
+int gs_escala_real(void);   // gs_gl.c: a escala em que os quadros saem agora
 static int escala_quer(void)
 {
     int e = gsgl_cfg_escala;
@@ -495,7 +496,7 @@ const uint32_t* gsgl_quadro_hd(int W, int H, uint32_t fbp_pag, uint32_t fbw, uin
     if (g_config.anti_aliasing || g_config.dithering) gs_scene_aa(fbp_pag, fbw ? fbw : 10);   // como no recvx, ao fim do 3D
     gs_frame_executed(0, 0);
     g_hd_pendente = 1;
-    int s = (int)(g_config.scale > 0 ? g_config.scale : 1);
+    int s = gs_escala_real();
     int n = W * s * H * s, ok = 0;
     if (n > g_hd_cap) { free(g_hd); g_hd = (uint32_t*)malloc((size_t)n * 4); g_hd_cap = g_hd ? n : 0; }
     if (g_hd) { s = gsgl_le_final(g_hd, W, H, 1); ok = s > 0; }
@@ -506,7 +507,7 @@ const uint32_t* gsgl_quadro_hd(int W, int H, uint32_t fbp_pag, uint32_t fbw, uin
     g_hd_w = W * s; g_hd_h = H * s; *ow = g_hd_w; *oh = g_hd_h;
     return g_hd;
 }
-int gsgl_escala_atual(void) { return g_config.scale > 0 ? g_config.scale : 1; }
+int gsgl_escala_atual(void) { return gs_escala_real(); }   // a escala de agora (a resolução dinâmica pode estar abaixo da configurada)
 
 // ------------------------------------------------------------------ imagem para a janela sem cópia (contextos compartilhados)
 // Três texturas (uma por buffer da janela). A thread do desenho escreve a do índice k (que a janela não
@@ -571,7 +572,7 @@ unsigned int gsgl_quadro_tex(int k, int W, int H, uint32_t fbp_pag, uint32_t fbw
         if (g_config.anti_aliasing || g_config.dithering) gs_scene_aa(fbp_pag, fbw ? fbw : 10);
         gs_frame_executed(g_interp, !g_interp);
         g_hd_pendente = 1;
-        int s = (int)(g_config.scale > 0 ? g_config.scale : 1);
+        int s = gs_escala_real();
         tw = W * s;
         th = H * s;
         g_iW = W; g_iH = H;
@@ -638,7 +639,7 @@ static void interp_teste(void)
     extern unsigned long g_vsync_count;
     if (v0 < 0 || (long)g_vsync_count < v0 || !g_cur_ok) return;
     v0 = -1;
-    int s = (int)(g_config.scale > 0 ? g_config.scale : 1), tw = g_iW * s, th = g_iH * s;
+    int s = gs_escala_real(), tw = g_iW * s, th = g_iH * s;
     static GLuint tex, fbo;
     if (!tex) { glGenTextures(1, &tex); glGenFramebuffers(1, &fbo); }
     glBindTexture(GL_TEXTURE_2D, tex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0); glBindTexture(GL_TEXTURE_2D, 0);
@@ -682,7 +683,7 @@ static void interp_proximo(void)
 unsigned int gsgl_intermedio_tex(int k, int* ow, int* oh)
 {
     if (k < 0 || k > 2 || !g_interp || q_cur < 0) return 0;
-    int s = (int)(g_config.scale > 0 ? g_config.scale : 1), tw = g_iW * s, th = g_iH * s, ok;
+    int s = gs_escala_real(), tw = g_iW * s, th = g_iH * s, ok;
     uint64_t t0 = SDL_GetTicksNS();
     prepara_slot(k, tw, th);
     if (g_t_alvo >= 1.0f || !g_cur_ok) { ok = gsgl_blit_final(pt_fbo[k], g_iW, g_iH) > 0; g_final_mostrado = 1; g_n_final++; }

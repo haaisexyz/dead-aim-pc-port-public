@@ -210,6 +210,34 @@ static inline void write_tracked(int psm, uint32_t bp, uint32_t bw, uint32_t x, 
     }
 }
 
+/* port do Dead Aim (2026-12-10, issue #17): a 32x16 block of 4-bit pixels gathered by destination byte. Each of the 256
+   bytes of the block in GS memory takes two source nibbles (t4_lo, t4_hi: their position in the block's 32x16 pixels,
+   row by row, from columnTable4 inverted). The scatter it replaces ORed two nibbles into each destination byte, a
+   read-modify-write per pixel that stalled on its own stores; this one writes each byte once. RDA_T4_CONFERE=1
+   (diagnosis) also builds the block the old way and logs any difference. */
+static uint16_t t4_lo[256], t4_hi[256];
+static void t4_tabelas(void)
+{
+    static int feito;
+    if (feito) return;
+    for (int yy = 0; yy < 16; yy++)
+        for (int xx = 0; xx < 32; xx++) {
+            const uint32_t d = columnTable4[yy][xx] - columnTable4[0][0];   /* nibble in the block (0..511) */
+            if (d & 1) t4_hi[(d >> 1) & 255] = (uint16_t)(yy * 32 + xx); else t4_lo[(d >> 1) & 255] = (uint16_t)(yy * 32 + xx);
+        }
+    feito = 1;
+}
+static void t4_bloco(uint8_t* blk, const uint8_t* src, size_t pitch)
+{   /* src: the block's first source byte; pitch: bytes per source row */
+    uint8_t nib[512];
+    for (uint32_t yy = 0; yy < 16; yy++) {
+        const uint8_t* lin = src + yy * pitch;
+        uint8_t* n = nib + yy * 32;
+        for (uint32_t x2 = 0; x2 < 16; x2++) { const uint8_t b = lin[x2]; n[2 * x2] = b & 15; n[2 * x2 + 1] = b >> 4; }
+    }
+    for (uint32_t j = 0; j < 256; j++) blk[j] = (uint8_t)(nib[t4_lo[j]] | (nib[t4_hi[j]] << 4));
+}
+
 static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes);
 void gs_exec_upload(const uint8_t* src, uint32_t bytes) { extern long long gq_t0(void); extern void gq_acc(int, long long); long long t = gq_t0(); gs_exec_upload_0(src, bytes); gq_acc(4, t); }
 static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes)
@@ -301,9 +329,14 @@ static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes)
             if (!(dsax & 31) && !(rrw & 31) && !gs.xfer_pending_bits) {
                 while (gs.xfer_x == 0 && !((dsay + gs.xfer_y) & 15) && rrh - gs.xfer_y >= 16 && bytes - i >= rrw * 8) {
                     uint32_t y0 = dsay + gs.xfer_y;
+                    t4_tabelas();
+                    static int confere = -1; if (confere < 0) confere = getenv("RDA_T4_CONFERE") != NULL;
                     for (uint32_t bx = 0; bx < rrw; bx += 32) {
                         uint8_t blk[256];
                         uint32_t a = (addr4(dbp, bw, dsax + bx, y0) - columnTable4[0][0]) >> 1;   /* início do bloco, em bytes */
+                        t4_bloco(blk, src + i + bx / 2, rrw / 2);
+                        if (confere) {
+                        uint8_t blk2[256]; memcpy(blk2, blk, 256);
                         memset(blk, 0, sizeof blk);
                         for (uint32_t yy = 0; yy < 16; yy++) {
                             const uint8_t* lin = src + i + ((size_t)yy * rrw + bx) / 2;
@@ -314,6 +347,10 @@ static void gs_exec_upload_0(const uint8_t* src, uint32_t bytes)
                                 blk[n0 >> 1] |= (uint8_t)((b & 15) << ((n0 & 1) * 4));
                                 blk[n1 >> 1] |= (uint8_t)((b >> 4) << ((n1 & 1) * 4));
                             }
+                        }
+                        static unsigned long n_cf, n_dif;
+                        if (memcmp(blk, blk2, 256) && n_dif++ < 20) fprintf(stderr, "[gs] bloco de 4 bits diferente (coleta x antigo), bloco %lu\n", n_cf);
+                        if (++n_cf % 100000 == 0) fprintf(stderr, "[gs] blocos de 4 bits conferidos %lu, diferentes %lu\n", n_cf, n_dif);
                         }
                         if (memcmp(gs_memp + a, blk, 256)) { memcpy(gs_memp + a, blk, 256); xfer_changed = 1; }
                         MARK(a);

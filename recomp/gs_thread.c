@@ -274,7 +274,9 @@ static void start(void)
     if (g_sync < 0) g_sync = getenv("RDA_GS_SYNC") != 0;
     // VU1 em thread própria: ligado por padrão (RDA_MTVU=0 desliga). O VU1 consumia mais da metade do tempo
     // da thread do jogo; em paralelo, a lógica do jogo fica livre para rodar na velocidade normal.
-    if (g_mtvu < 0) { const char* e = getenv("RDA_MTVU"); g_mtvu = e ? *e == '1' : gs_ncpu() >= 6; }   // ligado com 6+ núcleos (desligar: vu1_paralelo=0)
+    if (g_mtvu < 0) { const char* e = getenv("RDA_MTVU"); g_mtvu = e ? *e == '1' : gs_ncpu() >= 2; }   // ligado com 2+ núcleos lógicos (desligar: vu1_paralelo=0)
+    // (era 6+: um i5 de 4 núcleos sem HT rodava o VU1 na thread do jogo, jogo+VU1 ~70% de um núcleo rápido, >100% num
+    //  de 2012. Medido em 2026-12-11 com a afinidade reduzida a 2 núcleos físicos: em paralelo 56-60 fps, na thread do jogo 44-56.)
     if (g_sync) g_mtvu = 0;
     LOG("[gs] VU1 %s\n", g_mtvu ? "em thread própria (paralelo ao jogo)" : "na thread do jogo");
     if (g_sync || ring) return;
@@ -413,7 +415,12 @@ void gs_cria_thread(void* (*fn)(void*), void* arg)
     HANDLE h = CreateThread(0, 1 << 20, t_entrada, a, 0, 0);
     if (h) { SetThreadPriority(h, THREAD_PRIORITY_NORMAL); CloseHandle(h); }
 }
-int gs_ncpu(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }
+int gs_ncpu(void)
+{   // logical CPUs this process may run on (an affinity set by the player or a tool counts)
+    DWORD_PTR proc = 0, sys = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys) && proc) { int n = 0; for (; proc; proc &= proc - 1) n++; return n; }
+    SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors;
+}
 void gs_cede(int* n)
 {   // espera curta (quem espera algo que está para acontecer)
     int k = (*n)++;

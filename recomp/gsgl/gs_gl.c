@@ -870,9 +870,11 @@ static int filme_tocando(void)
     if (g_ipu_csc_mb != ult_csc) { ult_csc = g_ipu_csc_mb; em = g_vsync_count ? g_vsync_count : 1; }
     return em && g_vsync_count - em < 12;
 }
+static float filme_con = -1.0f;   /* força do RCAS na chamada atual (<0 = a de RDA_FILME_NITIDEZ) */
+static float filme_sr[4];          /* retângulo da fonte em texels (largura 0 = textura inteira) */
 static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int dy0, int dx1, int dy1)
 {
-    static GLuint prog; static GLint u_dst;
+    static GLuint prog; static GLint u_dst, u_sr, u_conl; static float con_pad;
     static int off = -1; if (off < 0) off = SDL_getenv("RDA_FILME_PIXEL") != NULL;   /* (comparação: o caminho antigo) */
     if (off || dx1 <= dx0 || dy1 <= dy0) return 0;
     if (!prog) {
@@ -880,9 +882,9 @@ static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int 
             "#version 330 core\n"
             "uniform sampler2D u_src; uniform vec4 u_dst;\n"
             "out vec4 o;\n"
-            "void main(){\n"
-            "  ivec2 sz = textureSize(u_src, 0);\n"
-            "  vec2 tc = (gl_FragCoord.xy - u_dst.xy) / u_dst.zw * vec2(sz);\n"
+            "uniform float u_con; uniform vec4 u_sr;\n"
+            "ivec2 sz;\n"
+            "vec4 bic(vec2 tc){\n"
             "  vec2 cell = tc - 0.5, i0 = floor(cell), f = cell - i0;\n"
             "  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);\n"
             "  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);\n"
@@ -896,15 +898,38 @@ static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int 
             "      if (i >= 0 && i <= 1 && j >= 0 && j <= 1) { mn = min(mn, s); mx = max(mx, s); }\n"
             "    }\n"
             "  }\n"
-            "  o = clamp(sum, mn, mx);\n"
+            "  return clamp(sum, mn, mx);\n"
+            "}\n"
+            /* RCAS (FSR 1): nitidez adaptativa ao contraste sobre a imagem ampliada, sem halos (lobo limitado). */
+            "void main(){\n"
+            "  sz = textureSize(u_src, 0);\n"
+            "  vec2 k = u_sr.zw / u_dst.zw, tc = u_sr.xy + (gl_FragCoord.xy - u_dst.xy) * k;\n"
+            "  vec4 e = bic(tc);\n"
+            "  if (u_con <= 0.0) { o = e; return; }\n"
+            "  vec3 b = bic(tc - vec2(0.0, k.y)).rgb, d = bic(tc - vec2(k.x, 0.0)).rgb;\n"
+            "  vec3 f = bic(tc + vec2(k.x, 0.0)).rgb, h = bic(tc + vec2(0.0, k.y)).rgb;\n"
+            "  vec3 mn4 = min(min(b, d), min(f, h)), mx4 = max(max(b, d), max(f, h));\n"
+            "  vec3 hmin = min(mn4, e.rgb) / (4.0 * mx4 + 1e-5);\n"
+            "  vec3 hmax = (1.0 - max(mx4, e.rgb)) / (4.0 * mn4 - 4.0 - 1e-5);\n"
+            "  vec3 l = max(-hmin, hmax);\n"
+            "  float lobe = max(-0.1875, min(max(l.r, max(l.g, l.b)), 0.0)) * u_con;\n"
+            "  o = vec4(clamp((lobe * (b + d + f + h) + e.rgb) / (4.0 * lobe + 1.0), 0.0, 1.0), e.a);\n"
             "}\n";
         prog = compile(present_vs, fs);
         glUseProgram(prog);
         glUniform1i(glGetUniformLocation(prog, "u_src"), 0);
         glUniform4f(glGetUniformLocation(prog, "u_rect"), 0, 0, 1, 1);
         u_dst = glGetUniformLocation(prog, "u_dst");
+        /* RDA_FILME_NITIDEZ: força do RCAS de 0 (só bicúbica) a 1 (máximo do FSR); padrão 0.7 (= 0.5 "stop") */
+        const char* s = SDL_getenv("RDA_FILME_NITIDEZ");
+        float con = s ? (float)SDL_atof(s) : 0.7f;
+        con_pad = con < 0.0f ? 0.0f : con > 1.0f ? 1.0f : con;
+        u_sr = glGetUniformLocation(prog, "u_sr"); u_conl = glGetUniformLocation(prog, "u_con");
     }
-    (void)sw; (void)sh;
+    glUseProgram(prog);
+    glUniform1f(u_conl, filme_con >= 0.0f ? filme_con : con_pad);
+    if (filme_sr[2] > 0.0f) glUniform4f(u_sr, filme_sr[0], filme_sr[1], filme_sr[2], filme_sr[3]);
+    else glUniform4f(u_sr, 0.0f, 0.0f, (float)sw, (float)sh);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glViewport(dx0, dy0, dx1 - dx0, dy1 - dy0);
     glDisable(GL_SCISSOR_TEST); glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
@@ -920,6 +945,47 @@ static int amplia_bicubica(GLuint src, int sw, int sh, GLuint fbo, int dx0, int 
     glDrawArrays(0x0005 /* GL_TRIANGLE_STRIP */, 0, 4);
     glBindVertexArray(vao);
     return 1;
+}
+
+/* Pacote HD dos filmes (mods/movies/<setor>.mp4, ampliados por IA): o quadro HD do filme que está tocando é
+   desenhado por cima da parte do vídeo de cada recarga. O vídeo fica no quadro do GS em (DBX, DBY), 640 de
+   largura. Sem pacote, nada muda. Decodificação em filme_hd.c (Media Foundation). */
+const unsigned char* filme_hd_quadro(int* w, int* h, int* novo);
+extern uint32_t gsgl_disp_dbx, gsgl_disp_dby, gsgl_disp_fbp;
+static void filme_hd_sobre(GLuint fbo, int y0, int y1, uint32_t rfbp, uint32_t rfbw)
+{
+    /* os dois quadros do tocador (FBP 0 e 180) são alvos próprios, com o vídeo no mesmo lugar em cada um */
+    (void)rfbp; (void)rfbw;
+    extern int gsgl_disp_h;
+    static GLuint tex; static int tw, th; static float con = -2.0f;
+    int w, h, novo; const unsigned char* px = filme_hd_quadro(&w, &h, &novo);
+    if (!px) return;
+    if (con < -1.0f) { const char* s = SDL_getenv("RDA_FILME_HD_NITIDEZ"); con = s ? (float)SDL_atof(s) : 0.2f; }
+    if (!tex || tw != w || th != h) {
+        if (!tex) glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, 0x8E45 /* GL_TEXTURE_SWIZZLE_A */, 1 /* GL_ONE */);
+        tw = w; th = h; novo = 1;
+    }
+    if (novo) {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, 0x80E1, GL_UNSIGNED_BYTE, px);
+    }
+    /* posição medida na abertura: o 640x352 fica 24 linhas abaixo de DBY numa tela de 448 ((448-352)/4);
+       RDA_FILME_HD_Y força outro deslocamento */
+    static int ydes = -9999; if (ydes == -9999) { const char* s = SDL_getenv("RDA_FILME_HD_Y"); ydes = s ? SDL_atoi(s) : -1; }
+    int vw = 640, vh = (640 * h + w / 2) / w, vx = (int)gsgl_disp_dbx;
+    int vy = (int)gsgl_disp_dby + (ydes >= 0 ? ydes : gsgl_disp_h > vh ? (gsgl_disp_h - vh) / 4 : 0);
+    { static int n; if (n < 2 && SDL_getenv("RDA_FILME_HD_LOG")) { n++; FILE* f = fopen("logs/filme_hd.txt", "a"); if (f) { fprintf(f, "disp dby %u h %d -> vy %d, recarga %d-%d\n", gsgl_disp_dby, gsgl_disp_h, vy, y0, y1); fclose(f); } } }
+    int a = y0 > vy ? y0 : vy, b = y1 < vy + vh ? y1 : vy + vh;
+    if (a >= b) return;
+    a = vy; b = vy + vh;   /* o vídeo inteiro: as faixas chegam em recargas separadas e a última sobrescreveria a borda */
+    filme_sr[0] = 0.0f; filme_sr[1] = (float)(a - vy) * h / vh; filme_sr[2] = (float)w; filme_sr[3] = (float)(b - a) * h / vh;
+    filme_con = con < 0.0f ? 0.0f : con;
+    amplia_bicubica(tex, w, h, fbo, (GLint)((g_margin_x + vx) * g_scale), (GLint)(a * g_scale), (GLint)((g_margin_x + vx + vw) * g_scale), (GLint)(b * g_scale));
+    filme_sr[2] = 0.0f; filme_con = -1.0f;
 }
 
 /* RDA_GPU_QUADROS: time per frame in the render thread's slow paths (gq_t0 / gq_acc, gs_gl.c): 0 rt_load_rows,
@@ -1035,6 +1101,7 @@ static void rt_load_rows_0(RenderTarget* rt, int y0, int y1)
     if (y1 > rt->zrow) rt->zrow = y1;
     if (g_scale > 1.0f && filme_tocando() &&
         amplia_bicubica(tmp, w, h, rt->fbo, (GLint)(g_margin_x * g_scale), (GLint)(y0 * g_scale), (GLint)((g_margin_x + w) * g_scale), (GLint)(y1 * g_scale))) {
+        filme_hd_sobre(rt->fbo, y0, y1, rt->fbp, rt->fbw);
         fb_forget();
         if (!image) { static int antiga2 = -1; if (antiga2 < 0) antiga2 = SDL_getenv("RDA_RECARGA_ANTIGA") != NULL; if (antiga2) glDeleteTextures(1, &tmp); else tex_pool_put(tmp, w, h); }
         return;
@@ -1118,10 +1185,12 @@ static float auto_scale(void)
     return s < 1.0f ? 1.0f : s > 8.0f ? 8.0f : s;
 }
 static int drs_cap(void);
+static int port_drs_teto = 8;   /* port's dynamic resolution (port_drs_fim): at most this scale */
+int gs_escala_real(void) { return (int)g_scale; }   /* the scale the frames are drawn at now */
 float gs_wanted_scale(void)
 {
     float s;
-    if (g_config.scale > 0) return (float)g_config.scale;
+    if (g_config.scale > 0) return (float)(g_config.scale < port_drs_teto ? g_config.scale : port_drs_teto);
     s = auto_scale();
     return g_config.dyn_res && s > (float)drs_cap() ? (float)drs_cap() : s;
 }
@@ -3125,13 +3194,31 @@ inventario_fim:
             } else if (title_frame == frame_no && width < 640.0f) {
                 q[0].x = 320.0f + (a->x - 320.0f) * 0.75f;
                 q[3].x = 320.0f + (b->x - 320.0f) * 0.75f;
-            } else if (width < 300.0f && ((psm == PSMT4 && height <= 48.0f) ||
-                                         (psm == PSMT8 && height <= 100.0f &&
-                                          !(tbp == MENU_STATUS_TBP && a->x == 480.0f && a->y == 271.0f)))) {
+            } else if ((psm == PSMT4 && height <= 64.0f && width < 600.0f) ||
+                       (psm == PSMT8 && width < 300.0f && height <= 100.0f &&
+                        !(tbp == MENU_STATUS_TBP && a->x == 480.0f && a->y == 271.0f))) {
                 // The ECG occupies its whole panel and uses separate line geometry.
-                const float inset = (b->x - a->x) * 0.125f;
-                q[0].x += inset;
-                q[3].x -= inset;
+                // Port: each element keeps its 4:3 proportions around an anchor. A string drawn as several
+                // sprites (the ammo counts "1" "0", one sprite per digit) shares the first one's centre, so
+                // its pieces stay together instead of each shrinking around its own centre (gaps between
+                // them). A long text line off the screen centre (the INFORMATION text, messages) is
+                // left-aligned in the game: it keeps its left edge. Everything else keeps its own centre.
+                static uint64_t run_frame = UINT64_MAX;
+                static float run_y0, run_y1, run_x0, run_end, run_anchor;
+                const float x0 = fminf(a->x, b->x), x1 = fmaxf(a->x, b->x);
+                const float y0 = fminf(a->y, b->y), y1 = fmaxf(a->y, b->y);
+                float anchor;
+                if (run_frame == frame_no && y0 == run_y0 && y1 == run_y1 &&
+                    ((x0 > run_x0 && x0 <= run_end + height) ||        // the next piece, right after (or overlapping) the previous one
+                     (x1 < run_end && x1 >= run_x0 - height)))         // or right before it (the save slots' numbers go right to left)
+                    anchor = run_anchor;
+                else if (width >= 160.0f && fabsf((x0 + x1) * 0.5f - 320.0f) > 8.0f)
+                    anchor = x0;
+                else
+                    anchor = (x0 + x1) * 0.5f;
+                run_frame = frame_no; run_y0 = y0; run_y1 = y1; run_x0 = x0; run_end = x1; run_anchor = anchor;
+                q[0].x = anchor + (a->x - anchor) * 0.75f;
+                q[3].x = anchor + (b->x - anchor) * 0.75f;
             }
         }
         if (g_margin_x) {
@@ -3492,7 +3579,7 @@ static int final_vw, final_vh, final_world;
 /* port do Dead Aim: início da área mostrada no alvo (DISPFB.DBX/DBY, em pixels do GS). O tocador de filmes
    desenha o vídeo em x=40 (centrado em 720) e mostra a partir de x=40, y=16; sem isto o filme saía deslocado
    para a direita e com a borda direita cortada. gs.c põe os valores antes de pedir o quadro. */
-uint32_t gsgl_disp_dbx, gsgl_disp_dby;
+uint32_t gsgl_disp_dbx, gsgl_disp_dby, gsgl_disp_fbp; int gsgl_disp_h;
 static int final_dbx, final_dby;
 
 static void blit_color(GLuint src_fbo, GLuint dst_fbo, int w, int h)
@@ -3972,10 +4059,12 @@ static void gq_end(void)
 
 static int snapshot_valid, final_dumped, interp_dumped;
 
+static void port_drs_inicio(void);   /* port's dynamic resolution, below gpu_fence_set */
 /* frame boundary: resolution / widescreen changes are applied between frames */
 void gs_frame_begin(void)
 {
     gq_begin();
+    port_drs_inicio();
     gt_exec_begin();
     menu_items_publish();
     memcpy(previous_target_draws, target_draws, sizeof target_draws);
@@ -4043,6 +4132,107 @@ static void gpu_fence_set_kind(int kind)   /* 0 executed frame, 1 in-between ima
     gpu_fence[1] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 }
 #define gpu_fence_set() gpu_fence_set_kind(0)
+
+/* ---------------- port: dynamic resolution (2026-12-10, public issue #17: RX 550) ----------------
+   When the GPU cannot keep up, the render thread blocks in the driver, the game thread waits for it and the
+   game's own frames take 2 VSyncs (slow motion and stutter, not just a lower frame rate). Measure how long after
+   the CPU started a frame the GPU started on it: a GPU timestamp at the frame's start against the GPU clock read
+   at that moment (glGetInteger64v(GL_TIMESTAMP)), the work of earlier frames still queued. With room to spare
+   that is 0-2 ms; a GPU that is behind shows 10-20 ms (its queue is full). Down one step of internal resolution after 2 seconds in which most frames
+   were late; back up after a quiet stretch, which doubles (15 s .. 4 min) each time the higher scale proves too
+   heavy within 10 s. The configured scale is the ceiling. rda.ini resolucao_dinamica=0 turns it off (ini,
+   gsgl_cfg_drs). RDA_GPU_LENTA=N (test aid): N extra copies of the displayed image each frame, a weak GPU whose
+   cost grows with the internal resolution like the real one. */
+volatile int gsgl_cfg_drs = 1;
+volatile unsigned long g_logica_lenta;   /* ee_rt.c: logic frames that took 2+ VSyncs (the game lost a frame) */
+extern unsigned long g_gs_frames_skipped;   /* gs_thread.c: frames not drawn (the render thread was behind) */
+typedef void (GLAPIENTRY *PFN_GetInteger64v_drs)(GLenum, int64_t*);
+static struct {
+    int init, ok; PFN_QueryCounter counter; PFN_GetQueryObjectui64v get64; PFN_GetQueryObjectiv geti; PFN_GetInteger64v_drs now;
+    GLuint q[16]; int64_t cpu[16]; int used[16], slot;
+    int n, late, over, quiet, wait_s, lenta; uint64_t t0, last_up; double sum, worst; unsigned long lentas0, pulos0;
+} pd;
+static void port_drs_colhe(int s, int wait)
+{
+    GLint avail = 1; uint64_t t;
+    if (!pd.used[s]) return;
+    if (!wait) pd.geti(pd.q[s], GL_QUERY_RESULT_AVAILABLE, &avail);
+    if (!avail) return;
+    pd.get64(pd.q[s], GL_QUERY_RESULT, &t);
+    pd.used[s] = 0;
+    {
+        const double ms = ((int64_t)t - pd.cpu[s]) / 1e6;
+        pd.n++; pd.sum += ms; if (ms > pd.worst) pd.worst = ms;
+        if (ms > 8.0) pd.late++;
+    }
+}
+static void port_drs_lenta(void)
+{   /* RDA_GPU_LENTA: extra GPU work proportional to the pixel count */
+    static GLuint tex, fbo; static int tw, th;
+    RenderTarget* rt;
+    if (pd.lenta <= 0 || !(rt = rt_find(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10))) return;
+    ensure_target(&tex, &fbo, &tw, &th, rt->pw, rt->ph);
+    for (int i = 0; i < pd.lenta; i++) blit_color(rt->fbo, fbo, rt->pw, rt->ph);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+static void port_drs_fim(void);
+static void port_drs_inicio(void)
+{   /* gs_frame_begin: the queue the frame starts behind */
+    if (!pd.ok || !gsgl_cfg_drs) return;
+    for (int i = 1; i < 16; i++) port_drs_colhe((pd.slot + i) & 15, 0);
+    port_drs_colhe(pd.slot, 1);   /* 16 frames ago: long done */
+    pd.now(GL_TIMESTAMP, &pd.cpu[pd.slot]);
+    pd.counter(pd.q[pd.slot], GL_TIMESTAMP);
+    glFlush();   /* else the timestamp waits in the driver's command buffer until it fills (a movie frame: 14 ms "late") */
+    pd.used[pd.slot] = 1; pd.slot = (pd.slot + 1) & 15;
+}
+static void port_drs_fim(void)
+{
+    uint64_t now;
+    if (!pd.init) {
+        const char* e = SDL_getenv("RDA_GPU_LENTA");
+        pd.init = 1; pd.lenta = e ? SDL_atoi(e) : 0; pd.wait_s = 15;
+        pd.counter = (PFN_QueryCounter)SDL_GL_GetProcAddress("glQueryCounter");
+        pd.get64 = (PFN_GetQueryObjectui64v)SDL_GL_GetProcAddress("glGetQueryObjectui64v");
+        pd.geti = (PFN_GetQueryObjectiv)SDL_GL_GetProcAddress("glGetQueryObjectiv");
+        pd.now = (PFN_GetInteger64v_drs)SDL_GL_GetProcAddress("glGetInteger64v");
+        {
+            PFN_GenQueries gen = (PFN_GenQueries)SDL_GL_GetProcAddress("glGenQueries");
+            pd.ok = pd.counter && pd.get64 && pd.geti && pd.now && gen;
+            if (pd.ok) gen(16, pd.q);
+        }
+        if (pd.lenta > 0) host_log("gs: RDA_GPU_LENTA=%d (GPU lenta simulada)\n", pd.lenta);
+    }
+    port_drs_lenta();
+    if (!pd.ok || !gsgl_cfg_drs) { port_drs_teto = 8; pd.t0 = 0; return; }
+    now = SDL_GetTicksNS();
+    if (!pd.t0) { pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0; return; }
+    if (now - pd.t0 < 1000000000ull) return;
+    {
+        const int cur = (int)g_scale, top = g_config.scale > 0 ? g_config.scale : cur;
+        /* late: most frames started behind a full GPU queue AND the game lost frames because of it (slow logic frames
+           or frames not drawn). The queue alone is not enough: at the logos and in movies it also reads high with an
+           idle, down-clocked GPU, and there nothing is lost. */
+        const unsigned long lentas = g_logica_lenta, pulos = g_gs_frames_skipped;
+        const unsigned long perdas = (lentas - pd.lentas0) + (pulos - pd.pulos0);
+        const int late = pd.n >= 20 && pd.late * 2 > pd.n && perdas >= 3;
+        pd.lentas0 = lentas; pd.pulos0 = pulos;
+        const int quiet = pd.n >= 20 && pd.late * 20 <= pd.n && pd.sum / pd.n < 2.0;
+        if (SDL_getenv("RDA_DRS_LOG")) host_log("gs: drs %dx: fila %d de %d atrasados, média %.1f, pior %.1f, perdas %lu\n", cur, pd.late, pd.n, pd.n ? pd.sum / pd.n : 0.0, pd.worst, perdas);
+        if (late) { pd.quiet = 0; pd.over++; } else { pd.over = 0; pd.quiet = quiet ? pd.quiet + 1 : 0; }
+        if (pd.over >= 2 && cur > 1) {
+            if (pd.last_up && now - pd.last_up < 10000000000ull) { pd.wait_s = pd.wait_s * 2 > 240 ? 240 : pd.wait_s * 2; }
+            port_drs_teto = cur - 1; pd.over = 0; pd.quiet = 0;
+            host_log("gs: resolução dinâmica %dx -> %dx (GPU atrasada: %d de %d quadros, fila média %.1f ms, pior %.1f ms; %lu quadros perdidos)\n",
+                     cur, cur - 1, pd.late, pd.n, pd.sum / pd.n, pd.worst, perdas);
+        } else if (cur < top && pd.quiet >= pd.wait_s) {
+            port_drs_teto = cur + 1; pd.quiet = 0; pd.last_up = now;
+            host_log("gs: resolução dinâmica %dx -> %dx (GPU folgada há %d s)\n", cur, cur + 1, pd.wait_s);
+        }
+        if (port_drs_teto >= top) port_drs_teto = 8;   /* at the ceiling: the configured scale applies as is */
+    }
+    pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0;
+}
 
 /* the GPU has at most the last executed frame or image left to do (waiting up to wait_ns): one
    more in-between image keeps it busy without queueing replays behind each other */
@@ -4114,6 +4304,7 @@ void gs_frame_executed(int interpolate, int direct_present)
     }
     stat_prims_tot += stat_prims; stat_flushes_tot += stat_flushes;
     stat_prims = stat_flushes = 0;
+    port_drs_fim();
     gpu_fence_set();
     gq_end();
     gt_exec_end();

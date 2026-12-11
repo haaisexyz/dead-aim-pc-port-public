@@ -69,7 +69,8 @@ void audio_volumes_grupos(float musica, float efeitos) { audio_trava(); spu_volu
 // "pipocos" nos filmes eram isso: o mixer passava por blocos que o jogo ainda não tinha preenchido.
 #define BT_MAXBLK 512
 static uint8_t g_blk_ok[BT_MAXBLK];
-static int g_bt_parado;
+static int g_bt_parado, g_bt_pulando, g_bt_espera;
+#define BT_ESPERA_MAX (48000 / 25)   // 40 ms holding the position for late data, then it moves on in silence
 static void bt_marca_escrita(uint32_t dst, uint32_t n)
 {
     if (!bt.on || !bt.size || !n) return;
@@ -86,7 +87,7 @@ void audio_bt_start(uint32_t addr, uint32_t size)
     audio_trava();
     bt.addr = addr & 0x1FFFFF; bt.size = size ? size : 0x6000; bt.frames = 0;
     { static int k; if (k++ < 8) LOG("[som] filme: BlockTrans em %06X, %u bytes (%u ms)\n", bt.addr, bt.size, bt.size / 192); }
-    memset(g_blk_ok, 1, sizeof g_blk_ok); g_bt_parado = 0;   // o jogo já encheu o buffer antes de começar
+    memset(g_blk_ok, 1, sizeof g_blk_ok); g_bt_parado = g_bt_pulando = g_bt_espera = 0;   // o jogo já encheu o buffer antes de começar
     bt_rampa = RAMPA; bt_bl = bt_ul; bt_br = bt_ur;          // entra suave
     bt.on = 1;
     audio_destrava();
@@ -121,15 +122,32 @@ static void bt_mix(int32_t* lr, int frames)
             uint32_t k = (uint32_t)(((f / 256) * 1024) % bt.size) / 1024;
             if (k < BT_MAXBLK)
             {
-                if (!g_blk_ok[k]) { if (!g_bt_parado) g_som_paradas++; g_bt_parado = 1; tem = 0; }
+                if (!g_blk_ok[k])
+                {
+                    if (!g_bt_parado) { g_som_paradas++; g_bt_espera = 0; g_bt_pulando = 0; }
+                    g_bt_parado = 1; tem = 0;
+                    if (g_bt_espera >= BT_ESPERA_MAX) g_bt_pulando = 1;   // waited long enough: go through it in silence
+                }
                 else
                 {
                     g_blk_ok[k] = 0;
-                    if (g_bt_parado) { g_bt_parado = 0; bt_rampa = RAMPA; bt_bl = bt_ul; bt_br = bt_ur; }
+                    if (g_bt_parado) { g_bt_parado = g_bt_pulando = 0; bt_rampa = RAMPA; bt_bl = bt_ul; bt_br = bt_ur; }
                 }
             }
         }
         else if (tem && g_bt_parado) tem = 0;    // ainda esperando o bloco
+        // Issue #13 (movies ending ~1 s in): when the game falls more than half the buffer behind (a hitch of
+        // ~100 ms on the game thread: a driver stall, a slow disc), the mixer used to hold its position at the
+        // first block of the half the game had not refilled yet. The game refills the half the position is NOT
+        // in, and it had already refilled the other one: each waited for the other, the movie's audio queue
+        // filled up, the demuxer took nothing more and the player ended the movie (exit code 1). A PS2 never
+        // stops the position, so after BT_ESPERA_MAX frames of waiting it goes on, silent, through the stale
+        // blocks until it reaches one the game has written: the game sees the position move and refills.
+        if (!tem && bt.on && bt.size && g_bt_parado)
+        {
+            if (g_bt_pulando) f++;
+            else g_bt_espera++;
+        }
         float l, r;
         if (tem)
         {

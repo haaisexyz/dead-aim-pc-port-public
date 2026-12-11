@@ -68,11 +68,13 @@ static char g_fps_txt[96]; static int g_fps_on = 1;   // contador de fps no cant
 // configurações do menu F1 (as que valem na hora) — salvas em config\rda.ini
 extern volatile int gsgl_cfg_escala, gsgl_cfg_aa, gsgl_cfg_dith, gsgl_cfg_brilho, gsgl_cfg_contraste, gsgl_cfg_gama;   // renderizador gsgl (recvx)
 extern volatile int gsgl_cfg_wide;
-static int g_ri, g_raa = 2, g_rdith, g_rbri, g_rcon = 100, g_rgam = 10, g_texturas_hd = 1;   // as mesmas opções, no menu/config
+static int g_ri, g_raa = 2, g_rdith, g_rbri, g_rcon = 100, g_rgam = 10, g_texturas_hd = 1, g_rdin = 1;   // as mesmas opções, no menu/config
 static int g_aim_laser;
-static void gsgl_opcoes(void) { gsgl_cfg_escala = g_ri; gsgl_cfg_aa = g_raa; gsgl_cfg_dith = g_rdith; gsgl_cfg_brilho = g_rbri; gsgl_cfg_contraste = g_rcon; gsgl_cfg_gama = g_rgam; }
+static void gsgl_opcoes(void) { { extern volatile int gsgl_cfg_drs; gsgl_cfg_drs = g_rdin; } gsgl_cfg_escala = g_ri; gsgl_cfg_aa = g_raa; gsgl_cfg_dith = g_rdith; gsgl_cfg_brilho = g_rbri; gsgl_cfg_contraste = g_rcon; gsgl_cfg_gama = g_rgam; }
 volatile int g_ws_atual = -1;   // proporção escolhida (lida pela thread do jogo: projeção 3D, mods.c)
 int g_progressivo = 1;   // ee_rt.c: full-height progressive display buffer (config progressivo=, env RDA_PROGRESSIVO)
+static int g_filmes_cheios = 0;   // F1 -> Display -> Movies: 0 original (4:3 box), 1 fill the screen (whole picture), 2 zoom (crops the edges)
+volatile int g_legendas_filme;      // the game's MOVIE CAPTION option (0x2DDFB8, ee_rt.c every VSync): captions show in the bar under the picture
 static int g_ws = 1, g_fs = 2, g_escala = 4, g_nitidez = 25, g_aa = 1, g_vsync = 1, g_volume = 100, g_vol_musica = 100, g_vol_efeitos = 100, g_threads_cfg, g_vu1par_cfg = -1, g_entrelacado;
 // Sharpening strength the filters really use: half of the bar's value. At the old full strength (NIS/FSR at
 // their maximum) every edge of the HD-pack textures got a dark/bright halo and surfaces looked painted.
@@ -1212,7 +1214,7 @@ static void filme_protege_pulo(uint32_t out, uint32_t pad)
 {
     extern unsigned long g_vsync_count, g_ipu_csc_mb; extern uint8_t* ram;
     enum { OBJ_PTR = 0x31A8B8, VT_MPEG = 0x2FB2F8, ENTRADA = 0x439260 + 176 };
-    static unsigned long csc_ant, csc_em;
+    static unsigned long csc_ant, csc_em, csc_inicio;
     static int filme, confirmado, viu, pulou;
     static uint32_t preso, livre_ant, mascara = 0x02200000u, obj_mascara;
     if (!ram) return;
@@ -1227,13 +1229,18 @@ static void filme_protege_pulo(uint32_t out, uint32_t pad)
     const DWORD t = GetTickCount();
     if (agora && !filme)
     {   // a movie began: what is already down does not count until it is let go
-        preso = out & botoes; livre_ant = 0; confirmado = viu = pulou = 0; g_aviso_pular_ate = 0;
+        preso = out & botoes; livre_ant = 0; confirmado = viu = pulou = 0; g_aviso_pular_ate = 0; csc_inicio = g_ipu_csc_mb;
         fprintf(stderr, "[filme] começou no VSync %lu (botões já apertados %04X, controle %04X)\n", g_vsync_count, preso, pad & 0xFFFF);
     }
     if (filme && !agora)
     {   // the movie is over: the mask goes back for the next one
         if (m && !*m) *m = mascara;
         g_aviso_pular_ate = 0;
+        // why it ended (log): the player's exit code at gp-0x44BC (1 end of the stream data, 2 decode error,
+        // 3 display, 4 no picture), and how many pictures the IPU converted
+        int32_t saida; memcpy(&saida, ram + 0x31C834, 4);
+        fprintf(stderr, "[filme] acabou no VSync %lu: saída %d, %lu macroblocos convertidos%s\n", g_vsync_count, saida,
+                g_ipu_csc_mb - csc_inicio, pulou ? " (pulado)" : "");
     }
     filme = agora;
     if (!filme || !m) return;
@@ -1245,6 +1252,11 @@ static void filme_protege_pulo(uint32_t out, uint32_t pad)
         if (g_aviso_pular_ate && (LONG)(g_aviso_pular_ate - t) > 0) { confirmado = 1; g_aviso_pular_ate = 0; }
         else g_aviso_pular_ate = t + 3000;
         fprintf(stderr, "[filme] aperto novo %04X no VSync %lu: %s\n", novos, g_vsync_count, confirmado ? "pula" : "PRESS AGAIN TO SKIP");
+    }
+    {   // scripted tests (RDA_TECLAS) press buttons in the game's input word, not the port's: let those skip
+        static int roteiro = -1; if (roteiro < 0) roteiro = getenv("RDA_TECLAS") != NULL;
+        uint32_t ent0; memcpy(&ent0, ram + ENTRADA, 4);
+        if (roteiro && !confirmado && (ent0 & mascara)) { confirmado = 1; fprintf(stderr, "[filme] roteiro de teste pula no VSync %lu\n", g_vsync_count); }
     }
     if (confirmado) { if (*m != mascara) *m = mascara; }
     else if (*m) *m = 0;
@@ -2192,14 +2204,14 @@ static void menu_imgui(int W, int H)
     c.cheats = mod_cheats; c.set_cheats = mod_set_cheats;
     extern int mod_move_speed(void); extern void mod_set_move_speed(int);
     c.move_speed = mod_move_speed; c.set_move_speed = mod_set_move_speed;
-    c.volume = &g_volume; c.vol_musica = &g_vol_musica; c.vol_efeitos = &g_vol_efeitos; c.fps_on = &g_fps_on; c.ws = &g_ws; c.fs = &g_mi_fs; c.escala = &g_escala; c.nitidez = &g_nitidez; c.aa = &g_aa;
+    c.volume = &g_volume; c.vol_musica = &g_vol_musica; c.vol_efeitos = &g_vol_efeitos; c.fps_on = &g_fps_on; c.ws = &g_ws; c.filmes = &g_filmes_cheios; c.fs = &g_mi_fs; c.escala = &g_escala; c.nitidez = &g_nitidez; c.aa = &g_aa;
     c.vsync = &g_vsync; c.threads = &g_threads_cfg; c.vu1par = &g_vu1par_cfg; c.entrel = &g_entrelacado;
     c.bot_nomes = g_bot_nome; c.n_bot = 8;
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens; c.mouse_separado = &g_mouse_separado; c.mira_moderna = &g_mira_moderna; c.mira_sens = &g_mira_sens;
       extern int g_mouse_girar, g_mouse_nativo; c.mouse_girar = &g_mouse_girar; c.mouse_nativo = &g_mouse_nativo; }
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera, g_stick_mira; c.stick_sens = &g_stick_sens; c.stick_inv = &g_stick_inv; c.stick_camera = &g_stick_camera; c.stick_mira = &g_stick_mira; }
     c.classico = &g_classico_cfg; c.classico_ativo = g_classico;
-    c.res_int = &g_ri; c.texturas_hd = &g_texturas_hd; c.aa_r = &g_raa; c.dith = &g_rdith; c.brilho = &g_rbri; c.contraste = &g_rcon; c.gama = &g_rgam;
+    c.res_int = &g_ri; c.res_dinamica = &g_rdin; c.texturas_hd = &g_texturas_hd; c.aa_r = &g_raa; c.dith = &g_rdith; c.brilho = &g_rbri; c.contraste = &g_rcon; c.gama = &g_rgam;
     c.aim_laser = &g_aim_laser;
     c.crosshair_style = &crosshair_style;
     c.crosshair_color = &g_crosshair_color;
@@ -2613,7 +2625,8 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
         {
             static const char txt[] = "PRESS AGAIN TO SKIP";
             const int n = (int)sizeof txt - 1, tw = g_fps_largura(txt), pad = 8, alt = g_font_alt;
-            const int x = ox + dw - tw - 2 * pad - 24, y = oy + dh - alt - pad - 24;
+            const int r = ox + dw < W ? ox + dw : W, b = oy + dh < H ? oy + dh : H;   // (a fullscreen movie reaches outside the window)
+            const int x = r - tw - 2 * pad - 24, y = b - alt - pad - 24;
             glViewport(0, 0, W, H); glDisable(GL_TEXTURE_2D);
             glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, W, H, 0, -1, 1); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
             glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -2728,6 +2741,10 @@ static int intervalo_vsync(void)
 {
     static DWORD quando; static int n = 1;
     if (!g_vsync) return 0;
+    {   // quadros intermediários ligados: uma imagem a cada atualização da tela (240 Hz = 240 imagens), o jogo segue a 60
+        extern volatile int g_interp_cfg;
+        if (g_interp_cfg) { static int avisou; if (!avisou) { avisou = 1; fprintf(stderr, "[vsync] quadros intermediários: uma imagem por atualização da tela\n"); } return 1; }
+    }
     if (!quando || GetTickCount() - quando > 2000) {   // (the window may move to another display)
         quando = GetTickCount();
         MONITORINFOEXA mi; mi.cbSize = sizeof mi; DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
@@ -2759,11 +2776,14 @@ static void gl_present(int W, int H, int ox, int oy, int dw, int dh, const uint3
 static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const uint32_t* frame, int fw, int fh, GLuint src)
 {
     g_img_x = ox; g_img_y = oy; g_img_w = dw; g_img_h = dh;
+    // Direct3D's post-process works on the part of the image inside the window (a fullscreen movie reaches outside)
+    const int vx = ox < 0 ? 0 : ox, vy = oy < 0 ? 0 : oy;
+    const int vw = (ox + dw > W ? W : ox + dw) - vx, vh = (oy + dh > H ? H : oy + dh) - vy;
     if (g_dx_output == 12) {
         if (dx12_begin(W, H, &g_output_fbo)) {
             gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
             g_output_fbo = 0;
-            if (dx12_present(ox, oy, dw, dh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0))) return;
+            if (dx12_present(vx, vy, vw, vh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0))) return;
         }
         fprintf(stderr, "[dx12] output failed; switching to Direct3D 11 for this session\n");
         dx12_shutdown();
@@ -2773,7 +2793,7 @@ static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const 
         gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
         g_output_fbo = 0;
         if (g_apresenta_on > 0) QueryPerformanceCounter(&g_ap_t1);
-        const int result = dx11_present(ox, oy, dw, dh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0));
+        const int result = dx11_present(vx, vy, vw, vh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0));
         if (result < 0) g_dx_redraw = 1;
         g_ap_res = result;
         if (result) return;
@@ -2869,7 +2889,7 @@ static void salva_config(void)
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
                                           "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=",
-                                          "modo_classico=", "stick_mira=", "mouse_nativo=" };
+                                          "modo_classico=", "stick_mira=", "mouse_nativo=", "filmes_tela_cheia=", "resolucao_dinamica=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -2881,6 +2901,8 @@ static void salva_config(void)
     { extern int g_shoulder_aim; snprintf(val[36], 64, "%d", g_ombro_cfg < 0 ? g_shoulder_aim : g_ombro_cfg); }
     { extern int g_stick_mira; snprintf(val[45], 64, "%d", g_classico_cfg); snprintf(val[46], 64, "%d", g_stick_mira); }
     { extern int g_mouse_nativo; snprintf(val[47], 64, "%d", g_mouse_nativo); }
+    snprintf(val[48], 64, "%d", g_filmes_cheios);
+    snprintf(val[49], 64, "%d", g_rdin);
     snprintf(val[37], 64, "%d", g_ui_sons); snprintf(val[43], 64, "%d", g_vol_musica); snprintf(val[44], 64, "%d", g_vol_efeitos);
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; snprintf(val[40], 64, "%.2f", g_stick_sens); snprintf(val[41], 64, "%d", g_stick_inv); snprintf(val[42], 64, "%d", g_stick_camera); }
     { extern int g_cam_fov, g_cam_moveis; snprintf(val[38], 64, "%d", g_cam_fov); snprintf(val[39], 64, "%d", g_cam_moveis); }
@@ -3019,6 +3041,26 @@ static void menu_desenha_gdi(HDC dc, int W, int H)
     SetTextColor(dc, RGB(150, 150, 150)); txt_1252("Setas: escolher e mudar | F1 ou Esc: fechar | salvo em config\\rda.ini", c, sizeof c); TextOutA(dc, x0 + 20, y0 + ph - 30, c, (int)strlen(c));
 }
 
+// Fullscreen movies: the game's movies are 640x352 pictures on GS lines 24..376 of the 448-line display, with
+// black bars above and below (measured on the logo and the opening). The 4:3 frame is placed so the picture
+// (with the bar under it when MOVIE CAPTION is on, where the captions go) fills the window: whole (1) or
+// covering it and cropping the edges (2). The rectangle may reach outside the window.
+static void filme_cheio(int W, int H, int fw, int fh, int* ox, int* oy, int* dw, int* dh)
+{
+    const double linhas = (double)fh * 640.0 / fw;   // GS lines in the frame (448 while a movie plays)
+    const double topo = linhas * 24.0 / 448.0;
+    const double base = __atomic_load_n(&g_legendas_filme, __ATOMIC_RELAXED) ? linhas : linhas * 376.0 / 448.0;
+    const double faixa = base - topo;
+    const double a = 4.0 * linhas / (3.0 * faixa);   // the picture's shape on screen (640x352: 1.70)
+    double bw, bh;   // the picture, in window pixels
+    if (((double)W > H * a) != (g_filmes_cheios == 2)) { bh = H; bw = H * a; }
+    else { bw = W; bh = W / a; }
+    *dw = (int)(bw + 0.5);
+    *dh = (int)(bh * linhas / faixa + 0.5);
+    *ox = (int)floor((W - bw) / 2);
+    *oy = (int)floor((H - bh) / 2 - topo * *dh / linhas);
+}
+
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m == WM_MENU_APLICA)
@@ -3112,7 +3154,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
         // Menus and gameplay use one viewport. Only source movies retain their recorded aspect.
         int movie = 0;
-        if (g_ws)
+        if (g_ws || g_filmes_cheios)
         {
             extern unsigned long g_vsync_count, g_ipu_csc_mb;
             static unsigned long last_csc, movie_at;
@@ -3128,6 +3170,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if (dw < 1 || dh < 1) { EndPaint(h, &ps); return 0; }
         int ox = (W - dw) / 2, oy = (H - dh) / 2;
         { extern int gsgl_janela_w, gsgl_janela_h; gsgl_janela_w = dw; gsgl_janela_h = dh; }   // resolução interna automática
+        if (movie && g_filmes_cheios && fw > 0 && fh > 0)
+            filme_cheio(W, H, fw, fh, &ox, &oy, &dw, &dh);   // after the line above: the internal resolution stays put
         if (g_gl_ok)
         {
             GLuint bt = g_btex[kq];
@@ -3331,6 +3375,7 @@ static void read_config(void)
     while (f && fgets(line, sizeof line, f))
     {
         if (!strncmp(line, "widescreen=", 11)) g_ws = atoi(line + 11) != 0;
+        if (!strncmp(line, "filmes_tela_cheia=", 18)) { int v = atoi(line + 18); g_filmes_cheios = v >= 0 && v <= 2 ? v : 0; }
         if (!strncmp(line, "entrelacado=1", 13)) g_entrelacado = 1;
         if (!strncmp(line, "progressivo=", 12)) g_progressivo = atoi(line + 12) != 0;
         if (!strncmp(line, "tela_cheia=", 11)) g_fs = atoi(line + 11) != 0 ? 2 : 0;
@@ -3338,6 +3383,7 @@ static void read_config(void)
         if (!strncmp(line, "antisserrilhado=", 16)) g_aa = atoi(line + 16) != 0;
         if (!strncmp(line, "resolucao_interna=", 18)) { int v = atoi(line + 18); g_ri = v >= 1 && v <= 4 ? v : 0; }   // "auto" = 0
         if (!strncmp(line, "aa_renderizador=", 16)) { int v = atoi(line + 16); if (v >= 0 && v <= 2) g_raa = v; }
+        if (!strncmp(line, "resolucao_dinamica=", 19)) g_rdin = atoi(line + 19) != 0;   // gs_gl.c port_drs_fim (gsgl_opcoes)
         // estilo da mira (mods.c). A chave antiga "mira=" era de quando a moderna estava em teste e não vale mais:
         // a moderna é o padrão; o estilo vem do launcher (aim_style) ou do menu F1
         if (!strncmp(line, "mouse_girar=", 12)) { extern int g_mouse_girar; g_mouse_girar = atoi(line + 12) != 0; }
@@ -3423,6 +3469,9 @@ static void read_config(void)
     }
     if (getenv("RDA_STICK_MIRA")) { extern int g_stick_mira; g_stick_mira = atoi(getenv("RDA_STICK_MIRA")) != 0; }
     if (getenv("RDA_PROGRESSIVO")) g_progressivo = atoi(getenv("RDA_PROGRESSIVO")) != 0;
+#ifdef RDA_TESTE_HZ   // build de teste: quadros intermediários ligados de saída (RDA_INTERP=0 desliga)
+    { extern volatile int g_interp_cfg; g_interp_cfg = 1; g_vsync = 1; fprintf(stderr, "[config] build de teste: imagens na taxa da tela, VSync ligado\n"); }
+#endif
     if (getenv("RDA_INTERP")) { extern volatile int g_interp_cfg; g_interp_cfg = atoi(getenv("RDA_INTERP")) != 0; }
     if (f && g_cfg_rev < 2) {
         // configs from before 0.0.18: the output post-process and maximum sharpening stacked on top of
@@ -3692,6 +3741,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         return 1;
     }
     g_present = present;
+    {   // RDA_AFINIDADE=<hex mask> (test aid): run on those logical CPUs only, e.g. FF = 4 cores with SMT on a Ryzen
+        const char* e = getenv("RDA_AFINIDADE");
+        if (e) { const DWORD_PTR m = (DWORD_PTR)strtoull(e, 0, 16); fprintf(stderr, "[teste] afinidade %llX: %s\n", (unsigned long long)m, SetProcessAffinityMask(GetCurrentProcess(), m) ? "ok" : "falhou"); }
+    }
     timeBeginPeriod(1);
     aquece_inicia();   // disc image and HD pack into memory, in the background
     HANDLE th = CreateThread(0, 64 << 20, game_thread, 0, 0, 0);   // pilha grande: o código traduzido é recursivo
