@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.4.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.4.3-alpha)**
+**[English](#english) · [Português](#português) · [Alpha 1.4.4](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.4.4-alpha)**
 
-> **⚠️ ALPHA 1.4.3 — EXPECT BUGS**
+> **⚠️ ALPHA 1.4.4 — EXPECT BUGS**
 >
 > This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues are possible. The game is fully playable from start to finish and has been tested by more than one person. **Some bugs remain**, and fixes keep coming.
 >
-> **⚠️ ALPHA 1.4.3 — ESPERE ENCONTRAR BUGS**
+> **⚠️ ALPHA 1.4.4 — ESPERE ENCONTRAR BUGS**
 >
 > Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos e falhas de imagem ou som. O jogo já é inteiramente jogável do começo ao fim e foi testado por mais de uma pessoa. **Ainda há alguns bugs**, e as correções continuam.
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.4.3
+### Installing Alpha 1.4.4
 
-1. Download [**DeadAimPort-alpha-1.4.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.3-alpha/DeadAimPort-alpha-1.4.3.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-alpha-1.4.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.4-alpha/DeadAimPort-alpha-1.4.4.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -152,9 +152,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.4.3
+### Instalação da Alpha 1.4.4
 
-1. Baixe [**DeadAimPort-alpha-1.4.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.3-alpha/DeadAimPort-alpha-1.4.3.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-alpha-1.4.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.4-alpha/DeadAimPort-alpha-1.4.4.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
