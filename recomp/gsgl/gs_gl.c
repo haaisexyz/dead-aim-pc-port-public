@@ -94,6 +94,14 @@ typedef struct {
     uint64_t last_use;
 } TexEntry;
 static TexEntry texcache[MAX_TEX];
+/* A hint only. Eviction and hash collisions can leave the wrong slot here,
+   so every hit still checks the full key before reusing an image. */
+static uint16_t tex_hint[1024];
+static int tex_matches(const TexEntry* t, uint64_t key, uint64_t content, uint32_t ch, uint32_t psm, uint64_t texa)
+{
+    return t->used && t->tex0_key == key && t->content == content && t->clut_hash == ch &&
+           ((psm != PSMCT16 && psm != PSMCT24) || t->texa == texa);
+}
 /* texture cache is content-addressed: games stream different textures through the same
    VRAM slots, so entries are keyed on a hash of the pages they cover */
 static uint64_t page_hash[512];
@@ -571,7 +579,7 @@ static struct { GLuint tex; int w, h; } p8[P8POOL];
 static int p8_n; static size_t p8_bytes;
 static struct { GLuint tex; int w, h; } *d8; static size_t nd8, cd8;
 static struct { char k; unsigned fmt; int w, h; float s; } aq[AQ_MAX];
-static int aq_n, aq_lido;
+static int aq_n, aq_lido, aq_saved;
 static size_t px_bytes(GLenum fmt, int w, int h) { return (size_t)w * h * (fmt == GL_RGBA16F ? 8 : 4); }
 static void aq_caminho(char* p, size_t n) { SDL_snprintf(p, n, "%s/aquece_gl.txt", g_config.save_dir[0] ? g_config.save_dir : "."); }
 static void aq_le(void)
@@ -586,6 +594,7 @@ static void aq_le(void)
             { aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = s; aq_n++; }
     }
     fclose(f);
+    aq_saved = aq_n;
 }
 /* um tamanho criado agora: anotado uma vez (para o aquecimento da próxima sessão) */
 static void aq_anota(char k, GLenum fmt, int w, int h)
@@ -604,8 +613,19 @@ static void aq_anota(char k, GLenum fmt, int w, int h)
     for (i = 0; i < aq_n; i++) if (aq[i].k == k && aq[i].fmt == fmt && aq[i].w == w && aq[i].h == h && aq[i].s == g_scale) linhas++;
     if (*n <= linhas || aq_n == AQ_MAX) return;
     aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = g_scale; aq_n++;
-    char p[1100]; FILE* f; aq_caminho(p, sizeof p);
-    if ((f = pc_fopen(p, "a"))) { fprintf(f, "%c %u %d %d %.3f\n", k, (unsigned)fmt, w, h, g_scale); fclose(f); }
+}
+/* One append per frame instead of opening the file for every new GPU object. */
+static void aq_flush(void)
+{
+    if (aq_saved == aq_n) return;
+    char p[1100]; aq_caminho(p, sizeof p);
+    FILE* f = pc_fopen(p, "a");
+    if (f) {
+        for (int i = aq_saved; i < aq_n; i++)
+            fprintf(f, "%c %u %d %d %.3f\n", aq[i].k, aq[i].fmt, aq[i].w, aq[i].h, aq[i].s);
+        fclose(f);
+    }
+    aq_saved = aq_n;
 }
 static GLuint gpool_new(GLenum fmt, int w, int h)
 {
@@ -727,6 +747,35 @@ static void pools_aquece(void)
     if (feito++ || SDL_getenv("RDA_SEM_AQUECE_GL")) return;
     if (!aq_lido) aq_le();
     uint64_t t0 = SDL_GetTicksNS(); int n = 0;
+    /* First run: prepare the small targets used together when entering a room.
+       Fill only missing slots. Keep the disk history limited to observed sizes. */
+    const int history = aq_n;
+    if (g_scale >= 1 && g_scale <= 4) {
+        const int scale = (int)g_scale;
+        const struct { char kind; unsigned fmt; int w, h, count; } seed[] = {
+            {'r', GL_RGBA16F, 64 * scale, 512 * scale, 8},
+            {'r', GL_RGBA16F, 128 * scale, 512 * scale, 4},
+            {'r', GL_RGBA16F, 256 * scale, 512 * scale, 2},
+            {'t', GL_DEPTH_COMPONENT32F, 64 * scale, 512 * scale, 1},
+            {'t', GL_DEPTH_COMPONENT32F, 128 * scale, 512 * scale, 1},
+            {'t', GL_DEPTH_COMPONENT32F, 256 * scale, 512 * scale, 1},
+            {'t', GL_RGBA16F, 64, 512, 8}, {'t', GL_RGBA16F, 256, 256, 2},
+            {'t', GL_RGBA16F, 128, 512, 4}, {'t', GL_RGBA16F, 256, 512, 2},
+            {'t', GL_RGBA16F, 128, 384, 2}, {'t', GL_RGBA16F, 128, 320, 1},
+            {'t', GL_RGBA16F, 128, 192, 1}, {'t', GL_RGBA16F, 64, 32, 1},
+            {'t', GL_RGBA16F, 64, 448, 1}
+        };
+        for (size_t j = 0; j < sizeof seed / sizeof seed[0]; j++) {
+            int missing = seed[j].count;
+            for (int i = 0; i < history; i++)
+                if (aq[i].k == seed[j].kind && aq[i].fmt == seed[j].fmt && aq[i].s == g_scale &&
+                    aq[i].w == seed[j].w && aq[i].h == seed[j].h) missing--;
+            while (missing-- > 0 && aq_n < AQ_MAX) {
+                aq[aq_n].k = seed[j].kind; aq[aq_n].fmt = seed[j].fmt; aq[aq_n].s = g_scale;
+                aq[aq_n].w = seed[j].w; aq[aq_n].h = seed[j].h; aq_n++;
+            }
+        }
+    }
     static GLuint tmp_fbo;
     glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -759,6 +808,7 @@ static void pools_aquece(void)
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     fb_forget();
+    aq_n = history;
     if (n) host_log("gs: %d objetos da placa criados antes do uso (aquece_gl.txt) em %.1f ms\n", n, (SDL_GetTicksNS() - t0) / 1e6);
 }
 
@@ -976,13 +1026,15 @@ static void filme_hd_sobre(GLuint fbo, int y0, int y1, uint32_t rfbp, uint32_t r
     /* posição medida na abertura: o 640x352 fica 24 linhas abaixo de DBY numa tela de 448 ((448-352)/4);
        RDA_FILME_HD_Y força outro deslocamento */
     static int ydes = -9999; if (ydes == -9999) { const char* s = SDL_getenv("RDA_FILME_HD_Y"); ydes = s ? SDL_atoi(s) : -1; }
-    int vw = 640, vh = (640 * h + w / 2) / w, vx = (int)gsgl_disp_dbx;
+    int margem = w == 1920 && h == 1080 ? 12 : 0;
+    int vw = 640, vh = (640 * (h - 2 * margem) + w / 2) / w, vx = (int)gsgl_disp_dbx;
     int vy = (int)gsgl_disp_dby + (ydes >= 0 ? ydes : gsgl_disp_h > vh ? (gsgl_disp_h - vh) / 4 : 0);
     { static int n; if (n < 2 && SDL_getenv("RDA_FILME_HD_LOG")) { n++; FILE* f = fopen("logs/filme_hd.txt", "a"); if (f) { fprintf(f, "disp dby %u h %d -> vy %d, recarga %d-%d\n", gsgl_disp_dby, gsgl_disp_h, vy, y0, y1); fclose(f); } } }
     int a = y0 > vy ? y0 : vy, b = y1 < vy + vh ? y1 : vy + vh;
     if (a >= b) return;
     a = vy; b = vy + vh;   /* o vídeo inteiro: as faixas chegam em recargas separadas e a última sobrescreveria a borda */
-    filme_sr[0] = 0.0f; filme_sr[1] = (float)(a - vy) * h / vh; filme_sr[2] = (float)w; filme_sr[3] = (float)(b - a) * h / vh;
+    filme_sr[0] = 0.0f; filme_sr[1] = (float)margem;
+    filme_sr[2] = (float)w; filme_sr[3] = (float)(h - 2 * margem);
     filme_con = con < 0.0f ? 0.0f : con;
     amplia_bicubica(tex, w, h, fbo, (GLint)((g_margin_x + vx) * g_scale), (GLint)(a * g_scale), (GLint)((g_margin_x + vx + vw) * g_scale), (GLint)(b * g_scale));
     filme_sr[2] = 0.0f; filme_con = -1.0f;
@@ -1481,11 +1533,19 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     ntex_before_access(((tex0 >> 37) & 0x3FFF) / 32, ((tex0 >> 37) & 0x3FFF) / 32 + 1);
     for (uint32_t p = page0; p <= page1; p++) content = (content ^ page_hash_get(p)) * 0x9E3779B97F4A7C15ull + p;
 
-    for (int i = 0; i < MAX_TEX; i++) {
-        TexEntry* t = &texcache[i];
-        if (t->used && t->tex0_key == key && t->content == content && t->clut_hash == ch && (psm != PSMCT16 && psm != PSMCT24 ? 1 : t->texa == texa)) {
-            t->last_use = frame_no; *out_w = t->w; *out_h = t->h; return t->tex;
+    const unsigned bucket = (unsigned)(((key ^ content ^ ch) * 0x9E3779B97F4A7C15ull) >> 54);
+    TexEntry* hit = &texcache[tex_hint[bucket]];
+    if (!tex_matches(hit, key, content, ch, psm, texa)) {
+        hit = NULL;
+        for (int i = 0; i < MAX_TEX; i++) {
+            if (!tex_matches(&texcache[i], key, content, ch, psm, texa)) continue;
+            hit = &texcache[i];
+            tex_hint[bucket] = (uint16_t)i;
+            break;
         }
+    }
+    if (hit) {
+        hit->last_use = frame_no; *out_w = hit->w; *out_h = hit->h; return hit->tex;
     }
     long long tq = gq_t0();
     {
@@ -1533,6 +1593,7 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     gq_acc(1, tq);
     e->used = 1; e->tex0_key = key; e->texa = texa; e->clut_hash = ch; e->page0 = page0; e->page1 = page1;
     e->content = content; e->w = (int)w; e->h = (int)h; e->last_use = frame_no;
+    tex_hint[bucket] = (uint16_t)(e - texcache);
     *out_w = e->w; *out_h = e->h;
     return e->tex;
 }
@@ -4139,7 +4200,8 @@ static void gpu_fence_set_kind(int kind)   /* 0 executed frame, 1 in-between ima
    the CPU started a frame the GPU started on it: a GPU timestamp at the frame's start against the GPU clock read
    at that moment (glGetInteger64v(GL_TIMESTAMP)), the work of earlier frames still queued. With room to spare
    that is 0-2 ms; a GPU that is behind shows 10-20 ms (its queue is full). Down one step of internal resolution after 2 seconds in which most frames
-   were late; back up after a quiet stretch, which doubles (15 s .. 4 min) each time the higher scale proves too
+   were late, or sooner for bursts with repeated losses and a backed-up queue. Back up after a quiet stretch,
+   which doubles (15 s .. 4 min) each time the higher scale proves too
    heavy within 10 s. The configured scale is the ceiling. rda.ini resolucao_dinamica=0 turns it off (ini,
    gsgl_cfg_drs). RDA_GPU_LENTA=N (test aid): N extra copies of the displayed image each frame, a weak GPU whose
    cost grows with the internal resolution like the real one. */
@@ -4204,10 +4266,13 @@ static void port_drs_fim(void)
         if (pd.lenta > 0) host_log("gs: RDA_GPU_LENTA=%d (GPU lenta simulada)\n", pd.lenta);
     }
     port_drs_lenta();
-    if (!pd.ok || !gsgl_cfg_drs) { port_drs_teto = 8; pd.t0 = 0; return; }
+    if (!pd.ok || !gsgl_cfg_drs) { port_drs_teto = 8; pd.t0 = 0; pd.over = pd.quiet = 0; return; }
     now = SDL_GetTicksNS();
-    if (!pd.t0) { pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0; return; }
-    if (now - pd.t0 < 1000000000ull) return;
+    if (!pd.t0) {
+        pd.lentas0 = g_logica_lenta; pd.pulos0 = g_gs_frames_skipped;
+        pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0; return;
+    }
+    if (now - pd.t0 < 250000000ull) return;
     {
         const int cur = (int)g_scale, top = g_config.scale > 0 ? g_config.scale : cur;
         /* late: most frames started behind a full GPU queue AND the game lost frames because of it (slow logic frames
@@ -4215,12 +4280,16 @@ static void port_drs_fim(void)
            idle, down-clocked GPU, and there nothing is lost. */
         const unsigned long lentas = g_logica_lenta, pulos = g_gs_frames_skipped;
         const unsigned long perdas = (lentas - pd.lentas0) + (pulos - pd.pulos0);
+        /* Keep the full second for ordinary load and recovery. A single hitch or
+           a busy queue without missed frames must never trigger the fast path. */
+        const int burst = cur > 1 && pd.n >= 8 && pd.late * 4 >= pd.n * 3 && perdas >= 3;
+        if (!burst && now - pd.t0 < 1000000000ull) return;
         const int late = pd.n >= 20 && pd.late * 2 > pd.n && perdas >= 3;
         pd.lentas0 = lentas; pd.pulos0 = pulos;
         const int quiet = pd.n >= 20 && pd.late * 20 <= pd.n && pd.sum / pd.n < 2.0;
         if (SDL_getenv("RDA_DRS_LOG")) host_log("gs: drs %dx: fila %d de %d atrasados, média %.1f, pior %.1f, perdas %lu\n", cur, pd.late, pd.n, pd.n ? pd.sum / pd.n : 0.0, pd.worst, perdas);
         if (late) { pd.quiet = 0; pd.over++; } else { pd.over = 0; pd.quiet = quiet ? pd.quiet + 1 : 0; }
-        if (pd.over >= 2 && cur > 1) {
+        if ((burst || pd.over >= 2) && cur > 1) {
             if (pd.last_up && now - pd.last_up < 10000000000ull) { pd.wait_s = pd.wait_s * 2 > 240 ? 240 : pd.wait_s * 2; }
             port_drs_teto = cur - 1; pd.over = 0; pd.quiet = 0;
             host_log("gs: resolução dinâmica %dx -> %dx (GPU atrasada: %d de %d quadros, fila média %.1f ms, pior %.1f ms; %lu quadros perdidos)\n",
@@ -4305,6 +4374,7 @@ void gs_frame_executed(int interpolate, int direct_present)
     stat_prims_tot += stat_prims; stat_flushes_tot += stat_flushes;
     stat_prims = stat_flushes = 0;
     port_drs_fim();
+    aq_flush();
     gpu_fence_set();
     gq_end();
     gt_exec_end();

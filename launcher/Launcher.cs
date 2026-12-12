@@ -41,9 +41,9 @@ using System.Xml;
 [assembly: System.Reflection.AssemblyCompany("haaisexyz")]
 [assembly: System.Reflection.AssemblyProduct("Resident Evil: Dead Aim PC port")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License, haaisexyz")]
-[assembly: System.Reflection.AssemblyVersion("1.4.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.4.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("alpha 1.4.4")]
+[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
 
 static class Program
 {
@@ -143,6 +143,10 @@ sealed class ReleaseUpdate
         return new ReleaseUpdate(number, stage, revision, tag);
     }
 
+    // A stable install never goes back to an alpha/beta/rc tag. The old alpha tags (up to 1.4.x)
+    // have higher numbers than 1.0.0, so without this a 1.0 launcher would offer "alpha 1.4.4".
+    bool OfferedTo(ReleaseUpdate installed) { return installed.stage < 3 || stage == 3; }
+
     bool IsNewerThan(ReleaseUpdate other)
     {
         int result = number.CompareTo(other.number);
@@ -176,7 +180,7 @@ sealed class ReleaseUpdate
             string url = link.GetAttribute("href");
             if (!url.StartsWith(TagUrl, StringComparison.Ordinal)) continue;
             var candidate = Parse(Uri.UnescapeDataString(url.Substring(TagUrl.Length)));
-            if (candidate != null && candidate.IsNewerThan(newest)) newest = candidate;
+            if (candidate != null && candidate.OfferedTo(current) && candidate.IsNewerThan(newest)) newest = candidate;
         }
         if (newest == current) return null;
         newest.Headline = "Version " + newest.Pretty;
@@ -204,7 +208,7 @@ sealed class ReleaseUpdate
             var release = item as Dictionary<string, object>;
             if (release == null || Flag(release, "draft")) continue;
             var candidate = Parse(Text(release, "tag_name"));
-            if (candidate == null || !candidate.IsNewerThan(newest)) continue;
+            if (candidate == null || !candidate.OfferedTo(current) || !candidate.IsNewerThan(newest)) continue;
             candidate.ReadNotes(Text(release, "body"));
             var assets = release.ContainsKey("assets") ? release["assets"] as object[] : null;
             if (assets != null)
@@ -654,7 +658,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "alpha 1.4.4";
+    const string Version = "1.0.0";
 #endif
     float k = 1f;
 

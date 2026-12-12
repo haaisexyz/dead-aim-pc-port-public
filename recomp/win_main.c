@@ -42,6 +42,8 @@ static struct { int crosshair, laser, modern, mira_moderna; } g_classico_guarda;
 static HWND g_wnd_saida;   // child window for the D3D swap chain when the driver refuses the OpenGL window
 static int g_use_dx12 = 1, g_dx_output, g_dx_sharpen, g_modern_look, g_cfg_rev;   // modern_look: pós-processamento da saída D3D
 static int g_dx_redraw;
+static unsigned long long refresh_count;
+static int refresh_repeat, refresh_active;
 static GLuint g_output_fbo;
 static volatile int g_pronto = -1, g_lendo = -1;
 static volatile LONG g_n_present;    // quadros entregues à janela (contador de fps)
@@ -2739,6 +2741,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
 // stutter and a jumpy frame-time counter). Other rates (144, 165 Hz) keep interval 1.
 static int intervalo_vsync(void)
 {
+    if (g_dx_output == 12 && g_vsync == 2) return 1;
     static DWORD quando; static int n = 1;
     if (!g_vsync) return 0;
     {   // quadros intermediários ligados: uma imagem a cada atualização da tela (240 Hz = 240 imagens), o jogo segue a 60
@@ -2780,10 +2783,27 @@ static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const 
     const int vx = ox < 0 ? 0 : ox, vy = oy < 0 ? 0 : oy;
     const int vw = (ox + dw > W ? W : ox + dw) - vx, vh = (oy + dh > H ? H : oy + dh) - vy;
     if (g_dx_output == 12) {
-        if (dx12_begin(W, H, &g_output_fbo)) {
+        const int high = g_vsync == 2;
+        const int effects = g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0);
+        const int ready = dx12_refresh_mode(high);
+        const int repeated = ready && high && refresh_active && refresh_repeat && !g_menu
+            ? dx12_repeat(W, H, vx, vy, vw, vh, effects) : 0;
+        if (repeated > 0) {
+            ++refresh_count;
+            g_dx_redraw = g_ap_res = 1;
+            return;
+        }
+        if (ready && !repeated && dx12_begin(W, H, &g_output_fbo)) {
             gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
             g_output_fbo = 0;
-            if (dx12_present(vx, vy, vw, vh, intervalo_vsync(), g_menu ? 0 : (g_dx_sharpen && !(g_escala >= 3 && g_nitidez > 0) ? 1 : 0) | (g_modern_look ? 2 : 0))) return;
+            if (g_apresenta_on > 0) QueryPerformanceCounter(&g_ap_t1);
+            g_ap_res = dx12_present(vx, vy, vw, vh, intervalo_vsync(), effects);
+            if (g_ap_res) {
+                ++refresh_count;
+                refresh_active = high && !g_menu;
+                if (refresh_active) g_dx_redraw = 1;
+                return;
+            }
         }
         fprintf(stderr, "[dx12] output failed; switching to Direct3D 11 for this session\n");
         dx12_shutdown();
@@ -3144,6 +3164,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         RECT r; GetClientRect(h, &r);
         EnterCriticalSection(&g_lock);
         if (g_pronto >= 0) g_lendo = g_pronto;   // pega o quadro mais novo; o desenho não mexe nele enquanto é mostrado
+        refresh_repeat = !g_new && g_lendo >= 0;
+        g_new = 0;
         int kq = g_lendo;
         LeaveCriticalSection(&g_lock);
         { extern void gs_acorda(void); gs_acorda(); }   // quadros intermediários: a thread do desenho já pode fazer a próxima
@@ -3422,7 +3444,7 @@ static void read_config(void)
         if (!strncmp(line, "contraste=", 10)) { int v = atoi(line + 10); if (v >= 50 && v <= 150) g_rcon = v; }
         if (!strncmp(line, "gama=", 5)) { int v = atoi(line + 5); if (v >= 5 && v <= 20) g_rgam = v; }
         if (!strncmp(line, "nitidez=", 8)) { int v = atoi(line + 8); if (v >= 0 && v <= 100) g_nitidez = v; }
-        if (!strncmp(line, "vsync=0", 7)) g_vsync = 0;
+        if (!strncmp(line, "vsync=", 6)) { int v = atoi(line + 6); g_vsync = v == 2 ? 2 : v != 0; }
         if (!strncmp(line, "volume=", 7)) { int v = atoi(line + 7); if (v >= 0 && v <= 100) g_volume = v; }
         if (!strncmp(line, "volume_musica=", 14)) { int v = atoi(line + 14); if (v >= 0 && v <= 100) g_vol_musica = v; }
         if (!strncmp(line, "volume_efeitos=", 15)) { int v = atoi(line + 15); if (v >= 0 && v <= 100) g_vol_efeitos = v; }
@@ -3793,6 +3815,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                 {
                     {   double fps = (np - np0) / dt, jogo = (nf - nf0) / dt;
                         snprintf(g_fps_txt, sizeof g_fps_txt, "%.0f FPS   %.1f ms", fps, fps > 0.5 ? 1000.0 / fps : 0.0);
+                        if (g_dx_output == 12 && g_vsync == 2) {
+                            static unsigned long long prev;
+                            if (prev && refresh_count - prev < 1000) {
+                                double rate = (refresh_count - prev) * 1000.0 / (agora - t0);
+                                snprintf(g_fps_txt, sizeof g_fps_txt, "%.0f FPS | %.0f presents/s", fps, rate);
+                                if (g_teste_s) fprintf(stderr, "[refresh] %.1f presents/s\n", rate);
+                            }
+                            prev = refresh_count;
+                        }
                         float c[3] = { 0.30f, 0.85f, 0.45f }; if (jogo < 57) { c[0] = 0.95f; c[1] = 0.75f; c[2] = 0.20f; } if (jogo < 45) { c[0] = 0.95f; c[1] = 0.30f; c[2] = 0.25f; }
                         memcpy(g_fps_cor, c, sizeof c); g_fps_val = (float)fps; }
                     if (g_teste_s > 0)

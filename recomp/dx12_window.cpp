@@ -19,7 +19,7 @@
 
 namespace {
 using Microsoft::WRL::ComPtr;
-constexpr UINT buffers = 2;
+constexpr UINT buffers = 3; // storage capacity, only allocate the third image for high refresh
 constexpr DXGI_FORMAT format = Dx12Scene::color_format;
 #ifndef RDA_D3D12_NATIVE_ONLY
 constexpr GLenum framebuffer = 0x8D40, color_attachment = 0x8CE0;
@@ -97,7 +97,7 @@ struct Presenter {
     ComPtr<ID3D12Fence> idle;
     std::array<Frame, buffers> frames;
     HANDLE latency = nullptr, event = nullptr;
-    UINT flags = 0;
+    UINT flags = 0, count = 2, last = buffers;
     int width = 0, height = 0;
     int render_width = 0, render_height = 0;
     bool ready = false, failed = false;
@@ -202,7 +202,7 @@ bool create_device(HWND window)
     desc.Format = format;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = buffers;
+    desc.BufferCount = d.count;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = d.flags;
     ComPtr<IDXGISwapChain1> swap;
@@ -240,6 +240,7 @@ bool wait_idle()
 
 void release_frames()
 {
+    d.last = buffers;
     d.list.Reset();
     for (Frame& f : d.frames) {
 #ifndef RDA_D3D12_NATIVE_ONLY
@@ -324,9 +325,9 @@ bool resize(int w, int h, int render_width, int render_height)
     }
     if (d.native && w == d.width && h == d.height) {
         std::array<Dx12Scene, buffers> next;
-        for (auto& scene : next)
-            if (FAILED(scene.create(*d.device.Get(), render_width, render_height))) return false;
-        for (UINT i = 0; i < buffers; ++i) {
+        for (UINT i = 0; i < d.count; ++i)
+            if (FAILED(next[i].create(*d.device.Get(), render_width, render_height))) return false;
+        for (UINT i = 0; i < d.count; ++i) {
             Frame& frame = d.frames[i];
             frame.scene = std::move(next[i]);
             frame.image = frame.scene.color();
@@ -342,8 +343,8 @@ bool resize(int w, int h, int render_width, int render_height)
 #ifndef RDA_D3D12_NATIVE_ONLY
     if (!d.native) while (glGetError() != GL_NO_ERROR) {}
 #endif
-    if (FAILED(d.swap->ResizeBuffers(buffers, w, h, format, d.flags))) return false;
-    for (UINT i = 0; i < buffers; ++i)
+    if (FAILED(d.swap->ResizeBuffers(d.count, w, h, format, d.flags))) return false;
+    for (UINT i = 0; i < d.count; ++i)
         if (!create_frame(d.frames[i], i, render_width, render_height)) return false;
     if (FAILED(d.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, d.frames[0].commands.Get(),
         d.pipeline.Get(), IID_PPV_ARGS(&d.list))) || FAILED(d.list->Close())) return false;
@@ -372,7 +373,7 @@ int dx12_init(HWND window)
         dx12_shutdown();
         return 0;
     }
-    std::fprintf(stderr, "[dx12] Direct3D 12 output, DXGI flip-discard, waitable one-frame queue\n");
+    std::fprintf(stderr, "[dx12] Direct3D 12 output, DXGI flip-discard, waitable queue (%u)\n", d.count - 1);
     return 1;
 }
 #endif
@@ -420,6 +421,20 @@ HANDLE dx12_wait_handle(void) { return d.ready ? nullptr : d.latency; }
 void dx12_wake(void) { d.ready = true; }
 
 #ifndef RDA_D3D12_NATIVE_ONLY
+int dx12_refresh_mode(int enabled)
+{
+    const UINT count = enabled ? 3 : 2;
+    if (d.count == count) return 1;
+    if (!d.swap || d.failed || d.native) return 0;
+    d.count = count;
+    if ((d.width && !resize(d.width, d.height, d.width, d.height)) ||
+        FAILED(d.swap->SetMaximumFrameLatency(count - 1))) {
+        d.failed = true;
+        return 0;
+    }
+    return 1;
+}
+
 int dx12_begin(int w, int h, unsigned int* fbo)
 {
     if (d.native || d.failed || !d.swap || w <= 0 || h <= 0 || w > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -459,21 +474,25 @@ bool dx12_native_begin(int w, int h, int render_width, int render_height,
     return true;
 }
 
-static bool present_frame(int x, int y, int w, int h, int vsync, int sharpen, uint64_t interop_value)
+static bool present_frame(int x, int y, int w, int h, int vsync, int sharpen, uint64_t interop_value, bool repeat = false)
 {
     const UINT index = d.swap->GetCurrentBackBufferIndex();
     Frame& f = d.frames[index];
+    // Reuse the last GL composition on the same D3D queue. The swap buffer
+    // and the source image can now belong to different frame slots.
+    const UINT source = repeat ? d.last : index;
+    Frame& input = d.frames[source];
     const auto input_state = d.native ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_COMMON;
     d.list->SetPipelineState(d.pipeline.Get());
     const D3D12_RESOURCE_BARRIER to_draw[] = {
         transition(f.backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
-        transition(f.image.Get(), input_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+        transition(input.image.Get(), input_state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
     };
     d.list->ResourceBarrier(2, to_draw);
     d.list->SetGraphicsRootSignature(d.root.Get());
     d.list->SetDescriptorHeaps(1, d.srv.GetAddressOf());
     D3D12_GPU_DESCRIPTOR_HANDLE srv = d.srv->GetGPUDescriptorHandleForHeapStart();
-    srv.ptr += index * d.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    srv.ptr += source * d.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     d.list->SetGraphicsRootDescriptorTable(0, srv);
     const struct { int rect[4], height; float sharpness, grade, vignette; int native; } output =
         {{x, y, x + w - 1, y + h - 1}, d.height, (sharpen & 1) ? 0.45f : 0.0f,
@@ -490,7 +509,7 @@ static bool present_frame(int x, int y, int w, int h, int vsync, int sharpen, ui
     d.list->DrawInstanced(3, 1, 0, 0);
     const D3D12_RESOURCE_BARRIER finished[] = {
         transition(f.backbuffer.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT),
-        transition(f.image.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, input_state)
+        transition(input.image.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, input_state)
     };
     d.list->ResourceBarrier(2, finished);
     if (FAILED(d.list->Close()) || (interop_value && FAILED(d.queue->Wait(f.fence.Get(), interop_value)))) return false;
@@ -498,6 +517,9 @@ static bool present_frame(int x, int y, int w, int h, int vsync, int sharpen, ui
     d.queue->ExecuteCommandLists(1, lists);
     f.released = (interop_value ? interop_value : f.released) + 1;
     if (FAILED(d.queue->Signal(f.fence.Get(), f.released))) return 0;
+    // GL must wait for the last read of this image, including repeats.
+    if (source != index && FAILED(d.queue->Signal(input.fence.Get(), ++input.released))) return false;
+    d.last = source;
     const UINT flags = !vsync && (d.flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? DXGI_PRESENT_ALLOW_TEARING : 0;
     const HRESULT hr = d.swap->Present((UINT)(vsync < 0 ? 0 : vsync > 4 ? 4 : vsync), flags);
     d.ready = false;
@@ -515,6 +537,14 @@ bool dx12_native_present(int vsync)
 }
 
 #ifndef RDA_D3D12_NATIVE_ONLY
+int dx12_repeat(int w, int h, int x, int y, int vw, int vh, int sharpen)
+{
+    if (d.failed || d.last >= d.count || d.width != w || d.height != h) return 0;
+    Frame& f = d.frames[d.swap->GetCurrentBackBufferIndex()];
+    if (FAILED(f.commands->Reset()) || FAILED(d.list->Reset(f.commands.Get(), d.pipeline.Get()))) return -1;
+    return present_frame(x, y, vw, vh, 1, sharpen, 0, true) ? 1 : -1;
+}
+
 int dx12_present(int x, int y, int w, int h, int vsync, int sharpen)
 {
     if (d.native) return 0;

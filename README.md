@@ -1,14 +1,14 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Alpha 1.4.4](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.4.4-alpha)**
+**[English](#english) · [Português](#português) · [Version 1.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0)**
 
-> **⚠️ ALPHA 1.4.4 — EXPECT BUGS**
+> **✅ VERSION 1.0 — OUT OF ALPHA**
 >
-> This is an early test build. **Expect to encounter bugs.** Crashes, graphics or audio issues are possible. The game is fully playable from start to finish and has been tested by more than one person. **Some bugs remain**, and fixes keep coming.
+> The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **⚠️ ALPHA 1.4.4 — ESPERE ENCONTRAR BUGS**
+> **✅ VERSÃO 1.0 — FORA DO ALPHA**
 >
-> Esta é uma versão inicial de testes. **Espere encontrar bugs.** Podem ocorrer travamentos e falhas de imagem ou som. O jogo já é inteiramente jogável do começo ao fim e foi testado por mais de uma pessoa. **Ainda há alguns bugs**, e as correções continuam.
+> O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
 ### Official video / Vídeo oficial
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing Alpha 1.4.4
+### Installing version 1.0
 
-1. Download [**DeadAimPort-alpha-1.4.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.4-alpha/DeadAimPort-alpha-1.4.4.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.0.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.0/DeadAimPort-1.0.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,17 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.0
+
+The port leaves alpha. Players on Alpha 1.1.0 or newer get it from the launcher's **UPDATE NOW** button.
+
+- **High refresh rate monitors (144, 165, 240 Hz).** **F1 → Display → VSync** now offers **Off**, **Standard** and **Match monitor (Auto)**. Match monitor presents an image on every refresh of your monitor and repeats the newest game frame in between; the game logic stays at 60. Needs the Direct3D 12 output.
+- **Smoother shoulder-camera animations.** Turns ease in and out, feet stay planted instead of sliding, the torso sways and leans into turns while the head stays steady, walking into a wall slows the walk cycle, Fongling's rifle walk follows her real speed, and drawing a weapon moves the hands in an arc through the chest.
+- **Fewer FPS drops.** Faster texture lookups, fewer hitches when entering a room for the first time, and dynamic resolution that reacts to bursts of heavy frames within a quarter of a second.
+- **"Apply performance preset"** button in **F1 → Graphics** for weaker PCs.
+- **1920×1080 movie replacements** in `mods\movies` are placed correctly (`tools\filmes_hd.py --full-hd` creates them).
+- The launcher shows version 1.0.0 and never offers to go back to an alpha release.
 
 ### What's new in Alpha 1.4.4
 
@@ -138,7 +149,7 @@ The game is fully playable from start to finish and has been tested by more than
 - Borderless 16:9 display, Direct3D 12 or Direct3D 11 presentation, FSR 1.0, and NVIDIA Image Scaling.
 - Local preparation of vector-unit programs during the first build.
 
-Full campaign testing is still in progress. GunCon 2 support is experimental: set `lightgun=1` in `config/rda.ini` for devices that move the Windows pointer (left click is the trigger, right click A, middle click B, side button C). Frame interpolation above 60 FPS is outside the scope of this alpha. If preparation fails, check `.build\build.log`. For in-game issues, check `logs\rda_jogo.log`.
+GunCon 2 support is experimental: set `lightgun=1` in `config/rda.ini` for devices that move the Windows pointer (left click is the trigger, right click A, middle click B, side button C). With **VSync → Match monitor**, the image is presented at your monitor's refresh rate while the game runs at 60. If preparation fails, check `.build\build.log`. For in-game issues, check `logs\rda_jogo.log`.
 
 ### Source and credits
 
@@ -152,9 +163,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da Alpha 1.4.4
+### Instalação da versão 1.0
 
-1. Baixe [**DeadAimPort-alpha-1.4.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.4.4-alpha/DeadAimPort-alpha-1.4.4.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.0.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.0/DeadAimPort-1.0.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -178,6 +189,17 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.0
+
+O port sai do alpha. Quem está na Alpha 1.1.0 ou mais nova recebe pelo botão **UPDATE NOW** do launcher.
+
+- **Monitores de alta taxa de atualização (144, 165, 240 Hz).** **F1 → Display → VSync** agora oferece **Off**, **Standard** e **Match monitor (Auto)**. Match monitor mostra uma imagem a cada atualização do monitor e repete o quadro mais novo do jogo entre elas; a lógica continua a 60. Precisa da saída Direct3D 12.
+- **Animações mais suaves na câmera de ombro.** As viradas aceleram e desaceleram, os pés ficam plantados em vez de deslizar, o tronco balança e se inclina nas curvas com a cabeça estável, andar contra a parede desacelera a caminhada, a caminhada da Fongling com o rifle segue a velocidade real dela, e sacar a arma leva as mãos num arco pela frente do peito.
+- **Menos quedas de FPS.** Busca de texturas mais rápida, menos travadas ao entrar numa sala pela primeira vez e resolução dinâmica que reage a rajadas de quadros pesados em um quarto de segundo.
+- Botão **"Apply performance preset"** em **F1 → Graphics** para PCs mais fracos.
+- **Filmes de substituição em 1920×1080** em `mods\movies` ficam na posição certa (o `tools\filmes_hd.py --full-hd` gera esses filmes).
+- O launcher mostra a versão 1.0.0 e nunca oferece voltar para uma versão alpha.
 
 ### Novidades da Alpha 1.4.4
 
@@ -270,7 +292,7 @@ O jogo já é inteiramente jogável do começo ao fim e foi testado por mais de 
 - Tela cheia sem bordas em 16:9, apresentação por Direct3D 12 ou Direct3D 11, FSR 1.0 e NVIDIA Image Scaling.
 - Preparação local dos programas das unidades vetoriais na primeira compilação.
 
-O suporte à GunCon 2 é experimental: adicione `lightgun=1` ao `config/rda.ini` para dispositivos que movem o ponteiro do Windows (clique esquerdo é o gatilho, direito é A, central é B e lateral é C). A interpolação acima de 60 FPS está fora do escopo desta alpha. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
+O suporte à GunCon 2 é experimental: adicione `lightgun=1` ao `config/rda.ini` para dispositivos que movem o ponteiro do Windows (clique esquerdo é o gatilho, direito é A, central é B e lateral é C). Com **VSync → Match monitor**, a imagem é apresentada na taxa do monitor enquanto o jogo roda a 60. Se a preparação falhar, consulte `.build\build.log`. Para problemas durante o jogo, consulte `logs\rda_jogo.log`.
 
 ### Código-fonte e créditos
 

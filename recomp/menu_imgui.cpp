@@ -952,6 +952,16 @@ static void categoria(MenuCfg* c, int cat)
     case CAT_GRAPHICS:
         grupo("RENDERING");
         ImGui::BeginDisabled(!c->gl_ok);
+        if (ImGui::Button("Apply performance preset")) {
+            *c->res_int = 2;
+            *c->vsync = 1;
+            if (c->res_dinamica) *c->res_dinamica = 1;
+            *c->aa_r = *c->dith = *c->aa = *c->escala = 0;
+            *c->modern_look = *c->dx_sharpen = *c->texturas_hd = 0;
+            c->aplicou(MENU_RENDER);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Standard VSync, dynamic 1x-2x, bilinear scaling. Disables AA, dithering, Modern look,\nsharpening and HD textures. Restart to unload HD textures.");
         if (tabela("##ren"))
         {
             static const char* const r[] = { "Automatic", "1x  480p", "2x  960p", "3x  1440p", "4x  1920p" };
@@ -1024,7 +1034,10 @@ static void categoria(MenuCfg* c, int cat)
         grupo("FRAME PACING");
         if (tabela("##pace"))
         {
-            if (l_chave("VSync", "On synchronizes presentation with the display. Off can reduce display latency and may allow tearing. Game logic targets 60 updates per second in either mode.", c->vsync)) c->aplicou(MENU_VSYNC);
+            static const char* const sync[] = { "Off", "Standard", "Match monitor (Auto)" };
+            if (l_escolha("VSync", "Standard saves GPU power. Match monitor uses the Windows refresh rate and repeats frames between game updates. Off may cause tearing.", c->vsync, sync, 3))
+                c->aplicou(MENU_VSYNC);
+            if (*c->vsync == 2) l_info("Refresh mode", "%s", c->output && !strcmp(c->output, "Direct3D 12") ? "Auto - game stays at 60 FPS" : "Standard (requires Direct3D 12)");
             if (l_chave("FPS counter", "Shows the frame rate in the top-left corner.", c->fps_on)) c->aplicou(MENU_FPS);
             ImGui::EndTable();
         }

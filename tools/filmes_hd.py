@@ -8,7 +8,7 @@
 Uso: python tools/filmes_hd.py --iso "<jogo.iso>" --esrgan <pasta do realesrgan-ncnn-vulkan> [--saida mods/movies]
      [--so SETOR ...] [--modelo realesr-animevideov3] [--escala 3]
 Na RTX 4060: ~0,05 s por quadro, ~45 min para os 51 mil quadros. Filmes já gerados são pulados."""
-import argparse, os, shutil, struct, subprocess, sys, tempfile, time
+import argparse, json, os, shutil, struct, subprocess, sys, tempfile, time
 
 SETOR = 2048
 
@@ -61,16 +61,51 @@ def espera_jogo():
         time.sleep(15)
 
 
+def medidas(video):
+    dados = subprocess.check_output([
+        'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_packets',
+        '-show_entries', 'stream=width,height,nb_read_packets', '-of', 'json', video
+    ])
+    fluxo = json.loads(dados)['streams'][0]
+    return fluxo['width'], fluxo['height'], int(fluxo['nb_read_packets'])
+
+
+def full_hd(ffmpeg, origem, final):
+    largura, altura, quadros = medidas(origem)
+    if largura != 640 or altura not in (352, 480) or quadros <= 0:
+        sys.exit('Formato inesperado em ' + origem)
+    destino = (1920 if altura == 352 else 1440, 1080, quadros)
+    # Reduz ruído de cor antes da ampliação. Nitidez só na luminância.
+    filtros = ['hqdn3d=1.1:1.6:1.8:2.4', 'unsharp=5:5:0.42:5:5:0']
+    if altura == 352:
+        filtros.extend(['scale=1920:1056:flags=lanczos', 'pad=1920:1080:0:12'])
+    else:
+        filtros.append('scale=1440:1080:flags=lanczos')
+    filtros.append('setsar=1')
+    parcial = final + '.parcial.mp4'
+    roda([ffmpeg, '-v', 'error', '-y', '-i', origem, '-map', '0:v:0',
+          '-vf', ','.join(filtros), '-fps_mode', 'passthrough', '-c:v', 'h264_nvenc',
+          '-preset', 'p5', '-rc', 'vbr', '-cq', '15', '-b:v', '0',
+          '-pix_fmt', 'yuv420p', '-movflags', '+faststart', parcial])
+    if medidas(parcial) != destino:
+        sys.exit('Resolução ou número de quadros incorreto em ' + parcial)
+    os.replace(parcial, final)
+    print(final, destino, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--iso', required=True); ap.add_argument('--esrgan', required=True)
+    ap.add_argument('--iso', required=True)
+    modo = ap.add_mutually_exclusive_group(required=True)
+    modo.add_argument('--esrgan')
+    modo.add_argument('--full-hd', action='store_true', help='1080p com FFmpeg, ffprobe e NVIDIA NVENC')
     ap.add_argument('--saida', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'mods', 'movies'))
     ap.add_argument('--so', type=int, nargs='*'); ap.add_argument('--modelo', default='realesr-animevideov3')
     ap.add_argument('--escala', type=int, default=3); ap.add_argument('--ffmpeg', default='ffmpeg')
     ap.add_argument('--textura', type=float, default=0.6, help='detalhe do original devolvido sobre a IA (0 = desliga)')
     ap.add_argument('--log', help='grava a saída neste arquivo (o launcher lê o PROGRESS dele)')
     a = ap.parse_args()
-    exe = os.path.join(a.esrgan, 'realesrgan-ncnn-vulkan.exe')
+    exe = os.path.join(a.esrgan or '', 'realesrgan-ncnn-vulkan.exe')
     os.makedirs(a.saida, exist_ok=True)
     if a.log: sys.stdout = sys.stderr = open(a.log, 'a', encoding='utf-8', buffering=1)
     trava = open(os.path.join(a.saida, 'gerando.lock'), 'w')   # um gerador por vez
@@ -93,6 +128,9 @@ def main():
                 f.seek(s * SETOR); d = f.read((e - s) * SETOR)
                 k = d.rfind(b'\0\0\1\xb9'); d = d[:k + 4] if k > 0 else d
                 pss = os.path.join(tmp, 'f.mpg'); open(pss, 'wb').write(d)
+                if a.full_hd:
+                    full_hd(a.ffmpeg, pss, final)
+                    continue
                 ent, sai = os.path.join(tmp, 'in'), os.path.join(tmp, 'out'); os.makedirs(ent); os.makedirs(sai)
                 roda([a.ffmpeg, '-v', 'error', '-i', pss, '-map', '0:v:0', '-fps_mode', 'passthrough', os.path.join(ent, '%06d.png')])
                 q = len(os.listdir(ent)); print('[%d/%d] setor %d: %d quadros' % (n, len(lista), s, q), flush=True)

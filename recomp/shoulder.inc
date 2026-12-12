@@ -30,10 +30,11 @@ static struct { uint32_t player, original; } parallel_walk;
 static struct {
     uint32_t player;
     unsigned long frame;
-    float movement_yaw, pose_yaw, walk_scale, combat_lean;
+    float movement_yaw, pose_yaw, walk_scale, combat_lean, turn_rate;
     int backward;
     float vel_x, vel_z;          // aiming: velocity in camera space (x right, z forward), world units per frame
     float legs_yaw;              // aiming diagonals: the legs turned toward the step (radians, + = right)
+    float draw_yaw;
     float speed;                 // how far Bruce really moved in the last game frame (clip sync)
     float last_x, last_z; unsigned long last_frame;
 } locomotion;
@@ -47,6 +48,10 @@ static const float AIM_V_FWD = 0.40f, AIM_V_SIDE = 0.32f, AIM_V_BACK = 0.25f, AI
 static float clip_natural(uint32_t clip)
 {
     switch (clip) {
+    // Fongling, rifle set. Speeds measured from the planted ankle in root space.
+    case 2804512: return 0.58f;
+    case 2804576: case 2804584: return 0.255f;
+    case 2804520: return 0.265f;
     case 2803072: case 2804064: return 0.62f;  // walk, including the aiming walk
     case 2803136: case 2803144:
     case 2804136: case 2804144: return 0.245f; // combat side-steps
@@ -79,9 +84,8 @@ static void shoulder_strafe_step(uint32_t p, uint32_t step)
     const unsigned mode = rd32(p+5208);
     if (p != shoulder_player || g_vsync_count-shoulder_input_frame > 3) return;
     if (locomotion.player != p || g_vsync_count-locomotion.frame > 3) {
+        memset(&locomotion,0,sizeof locomotion);
         locomotion.player = p;
-        locomotion.movement_yaw = locomotion.pose_yaw = locomotion.combat_lean = 0;
-        locomotion.backward = 0;
         locomotion.walk_scale = 1.10f;
     }
     locomotion.frame = g_vsync_count;
@@ -94,6 +98,7 @@ static void shoulder_strafe_step(uint32_t p, uint32_t step)
     // the modern step off; on a staircase it flips every frame, so S (and A/D) alternated a step down and a step up:
     // Bruce stuck in place and his body snapping back to the camera. The rotation stays on over stairs now.)
     if (mode == 0 && !girando && !(commands & (CMD_MENU | CMD_MAPA))) {
+        locomotion.draw_yaw=locomotion.legs_yaw=0;
         // Modern controls: every WASD direction (S included) drives the game's forward
         // walk/run clip, turned toward the camera-relative input direction. S turns
         // Bruce toward the camera instead of playing the slow backpedal clip.
@@ -106,7 +111,12 @@ static void shoulder_strafe_step(uint32_t p, uint32_t step)
             locomotion.backward = 0;
         }
         const float turn = remainderf(locomotion.movement_yaw-locomotion.pose_yaw, 6.28318531f);
-        locomotion.pose_yaw += fmaxf(-0.28f,fminf(0.28f,turn));
+        // Ease the visible turn independently of collision and controller response.
+        const float target=fmaxf(-0.30f,fminf(0.30f,turn*0.42f));
+        locomotion.turn_rate += (target-locomotion.turn_rate)*0.56f;
+        if (fabsf(turn)<0.002f || fabsf(locomotion.turn_rate)>fabsf(turn))
+            locomotion.turn_rate=turn;
+        locomotion.pose_yaw = remainderf(locomotion.pose_yaw+locomotion.turn_rate,6.28318531f);
         const float back_cap = -guest_float(p+PLAYER_FORWARD_SPEED+4);
         const float walk_cap = guest_float(p+PLAYER_FORWARD_SPEED+8);
         // left stick: the tilt sets the speed (a quarter tilt walks slowly; the clip follows the real speed)
@@ -122,7 +132,9 @@ static void shoulder_strafe_step(uint32_t p, uint32_t step)
             if (scale > 0.70f && scale < 1.45f) locomotion.walk_scale += (scale-locomotion.walk_scale)*0.05f;
         }
     } else {
-        locomotion.movement_yaw = locomotion.pose_yaw = 0;
+        if (mode==2 && locomotion.pose_yaw!=0) locomotion.draw_yaw=locomotion.pose_yaw;
+        if (mode!=2) locomotion.draw_yaw=0;
+        locomotion.turn_rate = locomotion.movement_yaw = locomotion.pose_yaw = 0;
         locomotion.backward = 0;
         float legs_target = 0;
         if (mode == 1 && !rd32(p+7440) && dt > 0) {
@@ -764,16 +776,26 @@ static uint32_t shoulder_pose_header;
 // clip comes in (blend rate > 0, time near 0). Measured with the handgun: 0x26 walk (44 frames), 0x25
 // backpedal (39), 0x2B side-step right (63), 0x28 side-step left (57).
 enum { CLIP_CHANNELS = 6 };
-static struct { uint32_t player; unsigned long frame; float time[CLIP_CHANNELS]; uint32_t clip[CLIP_CHANNELS]; int own[CLIP_CHANNELS];
+static struct { uint32_t player, header, joints; unsigned long frame; float time[CLIP_CHANNELS]; uint32_t clip[CLIP_CHANNELS]; int own[CLIP_CHANNELS];
                 uint32_t idx[24], id[24]; int n; float rate[CLIP_CHANNELS]; } clip_clock;
 static uint32_t clip_id_of(uint32_t p, uint32_t base, uint32_t index)
 {
+    const unsigned length=rd32(base+28);
+    if (clip_clock.joints==FONGLING_JOINTS) {
+        // A shared index is not a shared animation. 0x28/121 is an idle channel.
+        if (index==0x5e && length==77) return 2804512;
+        if (index==0x63 && length==59) return 2804576;
+        if (index==0x60 && length==59) return 2804584;
+        if (index==0x5d && length==37) return 2804520;
+        if (length==121) return 0;
+    }
     for (int i = 0; i < clip_clock.n; ++i) if (clip_clock.idx[i] == index) return clip_clock.id[i];
     if (guest_float(base + 64) > 0 && guest_float(base + 32) < 3) {   // just came in: the clip in player + 5012
         const uint32_t id = rd32(p + 5012);
         if (clip_clock.n < 24) { clip_clock.idx[clip_clock.n] = index; clip_clock.id[clip_clock.n] = id; clip_clock.n++; }
         return id;
     }
+    if (clip_clock.joints!=BRUCE_JOINTS) return 0;
     switch (index) {   // (before one was seen coming in)
     case 0x26: return 2803072;
     case 0x25: return 2803080;
@@ -789,11 +811,18 @@ static float clip_rate_for(uint32_t p, uint32_t base, uint32_t index)
     if (mode > 1 || g_vsync_count - g_pc_em_jogo_vs > 3 || locomotion.player != p || g_vsync_count - locomotion.last_frame > 2) return 1;
     const float natural = clip_natural(id);
     if (natural <= 0) return 1;
-    return fmaxf(0.35f, fminf(2.2f, locomotion.speed / natural));
+    // While sliding along a wall the character may advance at a fraction of
+    // a normal stride. Do not force a third of a full walk in that case.
+    return fmaxf(mode==0 && natural>0.5f ? 0.14f : 0.35f, fminf(2.2f, locomotion.speed / natural));
 }
 static void clip_clock_apply(uint32_t p)
 {
-    if (clip_clock.player != p) { memset(&clip_clock, 0, sizeof clip_clock); clip_clock.player = p; }
+    const uint32_t joints=rd32(shoulder_pose_header+36);
+    if (clip_clock.player != p || clip_clock.header!=shoulder_pose_header || clip_clock.joints!=joints ||
+        g_vsync_count-clip_clock.frame>3) {
+        memset(&clip_clock, 0, sizeof clip_clock);
+        clip_clock.player = p; clip_clock.header=shoulder_pose_header; clip_clock.joints=joints;
+    }
     if (clip_clock.frame == g_vsync_count) return;   // once per game frame
     const unsigned long passed = clip_clock.frame ? g_vsync_count - clip_clock.frame : 1;
     clip_clock.frame = g_vsync_count;
@@ -805,12 +834,16 @@ static void clip_clock_apply(uint32_t p)
         const uint32_t count = rd32(base + 28), clip = rd32(base + 24);
         const float now = guest_float(base + 32);
         if (rd32(base + 20) != 1 || count < 3 || count > 4000 || !(now >= 0) || now > count) { clip_clock.own[ch] = 0; continue; }
-        const float rate = test > 0 ? test : clip_rate_for(p, base, clip);
-        clip_clock.rate[ch] = rate;
+        float rate = test > 0 ? test : clip_rate_for(p, base, clip);
         const float loop = (float)(count - 1);
         // still the clip the port is timing, and the game only moved it on by its own frames?
         float expect = clip_clock.time[ch] + (float)passed; if (expect >= loop) expect -= loop;
         const int same = clip_clock.own[ch] && clip_clock.clip[ch] == clip && fabsf(now - expect) < 1.5f;
+        if (same && test<=0 && rate!=1 && passed<=3) {
+            const float k=passed==1 ? 0.55f : passed==2 ? 0.80f : 0.91f;
+            rate=clip_clock.rate[ch]+k*(rate-clip_clock.rate[ch]);
+        }
+        clip_clock.rate[ch] = rate;
         if (!same && fabsf(rate - 1.0f) < 0.001f) { clip_clock.own[ch] = 0; continue; }   // nothing to change
         float t = same ? clip_clock.time[ch] + rate * (float)passed : now;
         while (t >= loop) t -= loop;
@@ -822,7 +855,7 @@ static void pose_begin(Ctx *c)
 {
     if (g_shoulder_aim && c->r[31].uw==0x17678C && c->r[19].uw==g_jogador+512 && c->r[5].uw==PLAYER_SKIN_MATRICES) {
         shoulder_pose_header=rd32(c->r[4].uw);
-        clip_clock_apply(g_jogador);
+        if (shoulder_pose_header && ok_end(shoulder_pose_header+36)) clip_clock_apply(g_jogador);
     }
 }
 
@@ -948,7 +981,7 @@ static void aim_upper_body(PlayerRig *rig,int busy)
     // object). A different weapon or a different character skeleton needs a new one.
     const uint32_t skeleton=(uint32_t)(int)rig->bind[j->r_wrist].x*31u+(uint32_t)(int)rig->bind[j->r_wrist].y*7u+(uint32_t)(int)rig->bind[j->torso].z;
     if (aim_rest.skeleton!=skeleton || aim_rest.weapon!=weapon) {
-        aim_rest.skeleton=skeleton; aim_rest.weapon=weapon; aim_rest.still=0; aim_rest.idx=-1; aim_rest.saved=0;
+        aim_rest.skeleton=skeleton; aim_rest.weapon=weapon; aim_rest.still=0; aim_rest.idx=-1; aim_rest.saved=0; aim_rest.weight=0;
         for (int i=0;i<aim_rest.n;++i) if (aim_rest.poses[i].skeleton==skeleton && aim_rest.poses[i].weapon==weapon) { aim_rest.idx=i; break; }
     }
     const int input=shoulder_strafe_dir || shoulder_walk_dir;
@@ -956,7 +989,7 @@ static void aim_upper_body(PlayerRig *rig,int busy)
     const int settled=rd32(p+5212)==8;
     aim_rest.still=(!input && !drifting && settled) ? aim_rest.still+1 : 0;
     const RigTransform f=aim_hip_frame(rig);
-    if (aim_rest.still>=10 && !busy) {
+    if (aim_rest.still>=10 && !busy && (aim_rest.idx<0 || aim_rest.weight<0.04f)) {
         // standing still with the weapon up: this is the native aim; store it
         int k=aim_rest.idx;
         if (k<0) { k=aim_rest.n<AIM_POSES ? aim_rest.n++ : AIM_POSES-1; aim_rest.idx=k; aim_rest.saved=0; }
@@ -977,7 +1010,7 @@ static void aim_upper_body(PlayerRig *rig,int busy)
         }
     }
     // the layer: on while aiming and not standing still (the native standing aim needs no help)
-    const float target=(settled && aim_rest.still<10) ? 1.0f : 0.0f;
+    const float target=(settled && aim_rest.still<5) ? 1.0f : 0.0f;
     aim_rest.weight+=(target-aim_rest.weight)*0.22f;
     if (fabsf(aim_rest.weight-target)<0.01f) aim_rest.weight=target;
     const float w=aim_rest.weight;
@@ -1433,6 +1466,116 @@ static int pose_giro_teste(PlayerRig *rig)
     shoulder_laser_clear();
     return 1;
 }
+// Follow the planted feet rather than a free-running walk oscillator. The native
+// clips supply the rhythm even when the player changes speed or backs into a wall.
+static struct {
+    const RigLayout *layout;
+    uint32_t player;
+    unsigned long tick;
+    float weight, stride, turn, pitch;
+} gait;
+
+static void gait_update(const PlayerRig *rig, int active, unsigned mode, float face)
+{
+    const RigLayout *j=rig->layout;
+    const unsigned long gap=g_vsync_count-gait.tick;
+    if (gait.player!=g_jogador || gait.layout!=j || gap>3 || !active) {
+        memset(&gait,0,sizeof gait);
+        gait.player=g_jogador; gait.layout=j;
+    } else if (!gap) return;
+    gait.tick=g_vsync_count;
+    if (!active) return;
+    const float speed=fminf(1,locomotion.speed/(mode ? 0.34f : 0.62f));
+    const float drive=(shoulder_walk_dir || shoulder_strafe_dir) ? speed : 0;
+    const float impulse=drive-gait.weight;
+    gait.weight+=impulse*(impulse>0 ? 0.24f : 0.32f);
+    const RigTransform hip=aim_hip_frame(rig);
+    const RigVector feet=rv_sub(r_joint(rig,j==&bruce_rig ? 29 : 4),r_joint(rig,j==&bruce_rig ? 32 : 7));
+    const RigVector step=r_rotate(hip.z,hip.y,sinf(face),cosf(face));
+    const float stride=fmaxf(-1,fminf(1,rv_dot(feet,step)/(j->world_scale*5.0f)));
+    gait.stride+=(drive*stride-gait.stride)*0.32f;
+    gait.turn+=((mode ? locomotion.combat_lean : locomotion.turn_rate*3.0f)-gait.turn)*0.31f;
+    gait.pitch+=(impulse-gait.pitch)*0.34f;
+    if (!drive && gait.weight<0.005f && fabsf(gait.turn)<0.005f) gait.weight=gait.stride=gait.pitch=gait.turn=0;
+}
+
+static void gait_torso(PlayerRig *rig,float face,float aim)
+{
+    if (!gait.weight && !gait.turn) return;
+    const RigLayout *j=rig->layout;
+    const RigTransform hip=aim_hip_frame(rig);
+    const float s=sinf(face), c=cosf(face);
+    const RigVector forward=r_rotate(hip.z,hip.y,s,c), right=r_rotate(hip.x,hip.y,s,c);
+    const float free_body=1-aim;
+    const float twist=(j==&fongling_rig ? 0.042f : 0.052f)*gait.stride-0.10f*gait.turn;
+    const float roll=free_body*(0.055f*gait.turn+0.017f*gait.stride);
+    const float pitch=free_body*(0.024f*gait.weight+0.054f*gait.pitch);
+    // Counter-rotate the neck so turning the shoulders does not whip the head.
+    r_rotate_branch(rig,j->torso,hip.y,twist*(1-0.85f*aim));
+    r_rotate_branch(rig,j->neck,hip.y,-twist*(0.64f-0.50f*aim));
+    if (free_body>0) {
+        r_rotate_branch(rig,j->torso,right,pitch);
+        r_rotate_branch(rig,j->torso,forward,roll);
+        r_rotate_branch(rig,j->neck,forward,-0.70f*roll);
+        r_rotate_branch(rig,j->neck,right,-0.65f*pitch);
+    }
+}
+
+// A soft horizontal contact constraint. Use ankle height, not a fixed frame
+// number: changing weapons or reversing direction can change the active clip.
+static int gait_contacts(PlayerRig *rig, int active)
+{
+    static struct { const RigLayout *layout; unsigned long tick; uint32_t player;
+                    RigVector previous[2], offset[2]; } feet;
+    const RigLayout *j=rig->layout;
+    if (!active || rd32(g_jogador+7440) || !clip_natural(rd32(g_jogador+5012))) {
+        feet.layout=NULL;
+        return 0;
+    }
+    const int continuous=feet.layout==j && feet.player==g_jogador && g_vsync_count-feet.tick==1;
+    feet.layout=j; feet.player=g_jogador; feet.tick=g_vsync_count;
+    const float scale=j->world_scale;
+    int changed=0;
+    for (int side=0;side<2;side++) {
+        const int hip=j->legs+1+3*side, knee=hip+1, ankle=hip+2;
+        if (rig->parent[knee]!=hip || rig->parent[ankle]!=knee) continue;
+        const RigVector h=r_joint(rig,hip), k=r_joint(rig,knee), a=r_joint(rig,ankle);
+        RigVector delta=rv_sub(feet.previous[side],a);
+        feet.previous[side]=a;
+        if (!continuous || fabsf(delta.y)>scale || rv_length(delta)>scale*1.6f) {
+            feet.offset[side]=rv(0,0,0);
+            continue;
+        }
+        delta.y=0;
+        const float height=(r_joint(rig,0).y-a.y)/scale;
+        const float contact=r_ease((1.62f-height)/0.74f)*(1-r_ease((rv_length(delta)/scale-0.38f)/0.43f));
+        RigVector offset=rv_add(rv_scale(feet.offset[side],0.57f+0.39f*contact),rv_scale(delta,0.83f*contact));
+        const float length=rv_length(offset);
+        if (length>0.64f*scale) offset=rv_scale(offset,0.64f*scale/length);
+        feet.offset[side]=offset;
+        if (length<0.5f) continue;
+        const float u=rv_length(rv_sub(k,h)), l=rv_length(rv_sub(a,k));
+        const RigVector target=rv_add(a,offset), line=rv_sub(target,h);
+        const float d=rv_length(line);
+        if (d<fabsf(u-l)+1 || u<1 || l<1) continue;
+        const RigVector dir=rv_scale(line,1/d);
+        const RigVector pole=r_across(rv_sub(k,h),rv_unit(rv_sub(a,h)));
+        const RigVector bend=r_across(pole,dir);
+        if (rv_dot(bend,bend)<0.9f) continue;
+        const float reach=fminf(d,u+l-0.1f);
+        const float along=(u*u-l*l+reach*reach)/(2*reach);
+        const RigVector thigh=rv_add(rv_scale(dir,along),rv_scale(bend,sqrtf(fmaxf(0,u*u-along*along))));
+        RigTransform shoe=rig->world[ankle];
+        r_turn_branch(rig,hip,rv_sub(k,h),thigh,1);
+        r_turn_branch(rig,knee,rv_sub(r_joint(rig,ankle),r_joint(rig,knee)),rv_sub(rv_scale(dir,reach),thigh),1);
+        // Preserve the authored foot roll and the original lengths of both bones.
+        shoe.t=rv_sub(r_joint(rig,ankle),r_transform(shoe,rig->bind[ankle]));
+        rig->world[ankle]=shoe;
+        changed=1;
+    }
+    return changed;
+}
+
 static void pose_finish(Ctx *c)
 {
     if (!g_shoulder_aim || c->r[31].uw!=0x1778D4 || !shoulder_pose_header || c->r[4].uw!=g_jogador+512) return;
@@ -1456,7 +1599,9 @@ static void pose_finish(Ctx *c)
     const float face = moving ? locomotion.pose_yaw : 0;
     const float reload_lowered_t = mode == 0 ? mod_recarga_progresso() : -1;
     static int ossos=-1; if (ossos<0) ossos=getenv("RDA_OSSOS")!=NULL;   // diagnostic: joints per frame (ossos_grava)
-    if (mode == 0 && face == 0 && reload_lowered_t < 0 && !ossos) return;
+    const int controlled=moving && g_vsync_count-g_pc_em_jogo_vs<=3 && mode<=3;
+    const int gait_active=controlled && reload_lowered_t<0 && (shoulder_walk_dir || shoulder_strafe_dir || gait.weight || gait.turn);
+    if (mode == 0 && face == 0 && reload_lowered_t < 0 && !ossos && !gait_active) return;
     const uint32_t parents=hdr+rd32(hdr+52), bind=hdr+rd32(hdr+44);
     if (!ok_end(parents+count-1) || !ok_end(bind+count*8-1)) return;
     PlayerRig rig;
@@ -1470,9 +1615,12 @@ static void pose_finish(Ctx *c)
         rig.parent[i]=(int8_t)rd8(parents+i);
         if (rig.parent[i]>=i || rig.parent[i]<-1) return;
     }
-    if (ossos && mode == 0 && face == 0 && reload_lowered_t < 0) { ossos_grava(&rig,mode); return; }
+    gait_update(&rig,controlled && reload_lowered_t<0,mode,face);
+    if (ossos && mode == 0 && face == 0 && reload_lowered_t < 0 && !gait_active) { ossos_grava(&rig,mode); return; }
     if (mode == 0) {
         if (face != 0) r_rotate_branch(&rig,0,rv(0,1,0),face);
+        gait_contacts(&rig,gait_active);
+        if (gait_active) gait_torso(&rig,face,0);
         if (reload_lowered_t >= 0) reload_lowered(&rig,reload_lowered_t,face,0);
         if (pose_giro_teste(&rig)) return;
         if (ossos) ossos_grava(&rig,mode);
@@ -1480,9 +1628,13 @@ static void pose_finish(Ctx *c)
         return;
     }
     if (rig.parent[j->r_elbow]!=j->r_shoulder || rig.parent[j->l_elbow]!=j->l_shoulder) return;
+    const float raise=r_ease(rd32(g_jogador+5212)/8.0f);
+    const float draw_turn=controlled && mode==2 ? locomotion.draw_yaw*(1-raise) : 0;
+    if (draw_turn!=0) r_rotate_branch(&rig,0,rv(0,1,0),draw_turn);
     // aiming diagonals: the pelvis and legs (joint 26 and below) turn toward the step, the torso keeps the aim
-    const int legs_turned = moving && locomotion.legs_yaw != 0 && rig.count > 32 && rig.parent[j->legs] == 0;
+    int legs_turned = moving && locomotion.legs_yaw != 0 && rig.count > 32 && rig.parent[j->legs] == 0;
     if (legs_turned) r_rotate_branch(&rig,j->legs,rv(0,1,0),locomotion.legs_yaw);
+    if (gait_contacts(&rig,controlled && mode==1)) legs_turned=1;
     const RigVector right=view_right();
     const RigVector direction=g_vsync_count-shoulder_target_frame<=1 && g_vsync_count>2 ? shoulder_camera_ray : view_forward();
     const float size=j->world_scale;
@@ -1496,7 +1648,7 @@ static void pose_finish(Ctx *c)
     // comes back over its last seventh, so the pistol leaves the aim, reloads in front of the chest and returns.
     const float port_reload=mod_recarga_progresso();
     const float port_weight=port_reload>=0 ? reload_aim_weight(port_reload) : 0;
-    const float amount=r_ease(rd32(g_jogador+5212)/8.0f)*(1-native_reload)*(1-port_weight);
+    const float amount=raise*(1-native_reload)*(1-port_weight);
     if (amount<=0.001f) {
         // The torso layer stays on through the port's reload: switched off here, the torso snapped to the raw
         // side-step clip (turned away from the aim) for the middle of the reload, and the hands' targets in
@@ -1504,7 +1656,7 @@ static void pose_finish(Ctx *c)
         if (port_reload>=0) { aim_upper_body(&rig,1); reload_lowered(&rig,port_reload,0,1); }
         if (pose_giro_teste(&rig)) return;
         for (int i=0;i<rig.count;++i)
-            if ((port_reload>=0 && r_inherits(&rig,i,j->torso)) || (legs_turned && r_inherits(&rig,i,j->legs))) write_rig_bone(&rig,i);
+            if (draw_turn!=0 || (port_reload>=0 && r_inherits(&rig,i,j->torso)) || (legs_turned && r_inherits(&rig,i,j->legs))) write_rig_bone(&rig,i);
         if (ossos) ossos_grava(&rig,mode);
         if (reload_now>0 || port_reload>=0) shoulder_laser_clear();
         return;
@@ -1527,6 +1679,7 @@ static void pose_finish(Ctx *c)
     const float lower=r_ease(reload/0.28f)*(1-r_ease((reload-0.65f)/0.35f));
     const float release=r_ease((reload-0.12f)/0.25f)*(1-r_ease((reload-0.43f)/0.37f));
     aim_upper_body(&rig,recoil>0 || cycling || reload>0 || port_reload>=0);
+    if (controlled && reload<=0 && port_reload<0) gait_torso(&rig,draw_turn,raise);
     {   // diagnostic: RDA_SEM_IK_BRACO=1 shows the game's own aim pose (no arm IK); RDA_POSE_DUMP=1 logs it
         static int semik=-1, dump=-1; if (semik<0) { semik=getenv("RDA_SEM_IK_BRACO")!=NULL; dump=getenv("RDA_POSE_DUMP")!=NULL; }
         if (dump && aim_rest.still==40) {
@@ -1674,6 +1827,14 @@ static void pose_finish(Ctx *c)
         const RigVector clearance=rv_add(rv_scale(right,0.28f*shoulder_w),rv_scale(down,0.34f*shoulder_w));
         desired=r_soft_reach(&rig,j->r_shoulder,j->r_elbow,j->r_wrist,rv_add(desired,clearance));
     }
+    // A compact arc through the chest on draw and return. Both hands follow
+    // the same wrist frame. The offset and its velocity vanish at the endpoints.
+    if ((mode==2 || mode==3) && !cycling && reload<=0 && port_reload<0) {
+        const float arc=4*raise*(1-raise);
+        const float tuck=shouldered ? 0.13f : 0.21f;
+        desired=rv_add(desired,rv_scale(rv_sub(rv_scale(down,mode==2 ? 0.09f : 0.14f),
+                                              rv_scale(direction,tuck)),arc*shoulder_w));
+    }
     {   static int lg=-1; if (lg<0) lg=getenv("RDA_ARM_LOG")!=NULL;
         if (lg && (g_vsync_count%10)==0) fprintf(stderr,"[arm] mode %u lean %.3f max %.1f travel %.1f retract %.1f aimw %.2f sh %.0f,%.0f,%.0f lsh %.0f,%.0f,%.0f\n",
             mode,lean,max_travel,travel,retract,aim_rest.weight,right_shoulder.x,right_shoulder.y,right_shoulder.z,left_shoulder.x,left_shoulder.y,left_shoulder.z); }
@@ -1731,7 +1892,7 @@ static void pose_finish(Ctx *c)
     if (port_reload>=0) reload_lowered(&rig,port_reload,0,1);
     if (pose_giro_teste(&rig)) return;
     for (int i=0;i<rig.count;++i) {
-        if (!r_inherits(&rig,i,j->torso) && !(legs_turned && r_inherits(&rig,i,j->legs))) continue;
+        if (!draw_turn && !r_inherits(&rig,i,j->torso) && !(legs_turned && r_inherits(&rig,i,j->legs))) continue;
         write_rig_bone(&rig,i);
     }
     if (ossos) ossos_grava(&rig,mode);

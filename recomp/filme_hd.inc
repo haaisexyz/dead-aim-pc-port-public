@@ -103,7 +103,9 @@ static void fh_abre(unsigned lbn)
             if (FAILED(hr) || w <= 0 || h <= 0) { LOG("[filme_hd] formato recusado %ls\n", nome); IMFSourceReader_Release(rd); return; }
             if (w * h != fh_w * fh_h) { free(fh_px); fh_px = (unsigned char*)malloc((size_t)w * h * 4); }
             fh_w = w; fh_h = h; fh_rd = rd; fh_idx = -1;
-            fh_mb = 40 * (((640 * h + w / 2) / w + 15) / 16);
+            /* Full HD usa 12 linhas de margem acima e abaixo do vídeo 3x. */
+            int altura_original = w == 1920 && h == 1080 ? 352 : (640 * h + w / 2) / w;
+            fh_mb = 40 * ((altura_original + 15) / 16);
             LOG("[filme_hd] setor %u -> %ls (%dx%d)\n", lbn, nome, w, h);
             return;
         }
