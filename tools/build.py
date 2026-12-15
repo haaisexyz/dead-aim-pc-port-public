@@ -250,7 +250,7 @@ def main():
         jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)], []))
     src = os.path.join(RECOMP, "menu_imgui.cpp"); obj = os.path.join(OBJ, "menu_imgui.o")
     jobs.append((src, obj, cxx + ["-c", rel(src), "-o", rel(obj)],
-                 [os.path.join(RECOMP, n) for n in ("menu_cfg.h", "menu_dev.inc", "dev_api.h", "port_hud.h", "entrada_pc.h")]))
+                 hdr_rt + [os.path.join(RECOMP, "imgui", f) for f in os.listdir(os.path.join(RECOMP, "imgui")) if f.endswith(".h")]))
     resources = os.path.join(ROOT, "runtime")
     src = os.path.join(resources, "rda.rc")
     obj = os.path.join(OBJ, "res.o")

@@ -353,6 +353,7 @@ static void recarga_quadro(int pedido, unsigned modo, int girando_agora)
     if (q >= RECARGA_DURACAO) r->ativa = 0;
 }
 
+static void journal_player(int control);
 void mod_antes_comandos(uint32_t jogador)
 {
     extern unsigned long g_vsync_count;
@@ -385,6 +386,7 @@ void mod_antes_comandos(uint32_t jogador)
         extern int fv_nativo(void), mv_nativo(void), tela_classica(void);
         int controlavel = est != 3 && rd32(g_jogador + 5064) == 0 && rd32(g_jogador + 4864) != 0 && rd32(g_jogador + 4868) != 0 &&
                           rd32(0x2DE188) == 0 && !fv_nativo() && !mv_nativo() && !tela_classica();
+        journal_player(controlavel);
         if (controlavel) g_pc_em_jogo_vs = g_vsync_count;
         static int logged = -1, candidate = -1, logging = -1;
         static unsigned long changed_at;
@@ -737,6 +739,7 @@ int mod_keep_ammo(Ctx* c)
 // ---- ganchos: funções do jogo que chamam o mod na entrada (g_cov = 2; ver EE_TRACE em ee.h) ----
 #include "shoulder.inc"
 #include "dev.inc"
+#include "journal_events.inc"
 int g_port_hud;
 static uint64_t hud_word;
 static unsigned long hud_tick, hud_menu_tick;
@@ -985,7 +988,36 @@ static void titulo_gancho(Ctx* c)
             if (palavras[i] && ok_end(p)) wr32(p, rd32(p) | palavras[i]);
         }
     }
-    const int cmd = __atomic_exchange_n(&g_titulo_cmd, 0, __ATOMIC_ACQ_REL);
+    int cmd = __atomic_exchange_n(&g_titulo_cmd, 0, __ATOMIC_ACQ_REL);
+    if(est!=20)journal_hover=0;
+    if(est==20 && fase==0 && ok_end(c->r[5].uw) && ok_end(c->r[6].uw)){
+        const uint32_t pressed=rd32(c->r[5].uw), repeat=rd32(c->r[6].uw);
+        const unsigned arrows=(pressed|repeat)&(PC_UI_UP|PC_UI_DOWN);
+        const int dir=arrows==PC_UI_DOWN?1:arrows==PC_UI_UP?-1:0;
+        const int confirm=journal_hover && (pressed&(PC_UI_CONFIRM|PC_UI_START));
+        if(confirm || dir){
+            for(int i=5;i<=7;i++){
+                uint32_t p=c->r[i].uw;
+                if(ok_end(p))wr32(p,rd32(p)&~(PC_UI_UP|PC_UI_DOWN|PC_UI_CONFIRM|PC_UI_START|CMD_TIRO));
+            }
+            wr32(o+0x96C,0);
+            if(confirm){
+                extern void title_open_journal(void);
+                cmd=0;
+                titulo_som(c,f_0016FDFC);
+                title_open_journal();
+            }else{
+                int first=(int)rd32(o+0x7C8),cur=(int)rd32(o+0x7C4);
+                int next=(journal_hover?TITLE_JOURNAL:cur)+dir;
+                if(next<first)next=TITLE_JOURNAL;
+                if(next>TITLE_JOURNAL)next=first;
+                int was=journal_hover;
+                journal_hover=next==TITLE_JOURNAL;
+                cmd=journal_hover?0:((TITULO_SOBRE<<8)|next);
+                if(journal_hover || (was && next==cur))titulo_som(c,f_0016FDA0);
+            }
+        }
+    }
     const int pronto = (est == 17 && fase == 1) || (est == 20 && fase == 0) || est == 22;   // the phases that read the pad
     if (cmd && pronto)
     {
@@ -1727,6 +1759,7 @@ static void mv_gancho(Ctx* c)
         wr16(o + 0xF20, (uint16_t)(int16_t)x); wr16(o + 0xF22, (uint16_t)(int16_t)y);
     }
     if (cmd == MV_VOLTA) wr32(palavra, rd32(palavra) | 1u << 21);   // decide: the game goes back to the MAP page (its back bit opens ITEM)
+    if(journal_allowed()) journal_event(J_MAP);
     g_mv_x = (int16_t)rd16(o + 0xF20); g_mv_y = (int16_t)rd16(o + 0xF22);
     g_mv_x0 = x0; g_mv_x1 = x1; g_mv_y0 = y0; g_mv_y1 = y1;
     __atomic_store_n(&g_mv_v, g_vsync_count, __ATOMIC_RELEASE);
@@ -1756,6 +1789,7 @@ static void fv_gancho(Ctx* c)
         else press |= s_fv_alvo > pag ? 1u << 19 : 1u << 18;
     }
     if (press) wr32(palavra, rd32(palavra) | press);
+    if(journal_allowed()) journal_event(J_FILE);
     g_fv_pag = pag; g_fv_max = max;
     __atomic_store_n(&g_fv_v, g_vsync_count, __ATOMIC_RELEASE);
 }
@@ -1775,6 +1809,9 @@ void mods_inicia(void)
     for (unsigned i = g_classico ? 10 : 0; i < sizeof g_ganchos / sizeof g_ganchos[0]; i++) g_cov[(g_ganchos[i] >> 2) & 0xFFFFF] = 2;
     // classic: GET ITEM and the file / map readers stay the game's, but their hooks still say they are up (mod_gancho_corpo)
     g_cov[(0x001C43D4 >> 2) & 0xFFFFF] = 2;   // get_item's frame (pega_tela_gancho)
+    g_cov[(0x001CD50C >> 2) & 0xFFFFF] = 2;
+    g_cov[(0x001B7588 >> 2) & 0xFFFFF] = 2;
+    g_cov[(0x001A9CD0 >> 2) & 0xFFFFF] = 2;
     if (!g_classico) g_cov[(0x001AA7B8 >> 2) & 0xFFFFF] = 2;   // menu_save's frame (salvar_tela_gancho)
     if (g_classico) { g_cov[(0x001C3F10 >> 2) & 0xFFFFF] = 2; g_cov[(0x001A8584 >> 2) & 0xFFFFF] = 2; g_cov[(0x001C25D8 >> 2) & 0xFFFFF] = 2; }
     g_cov[(0x001C6A90 >> 2) & 0xFFFFF] = 2;
@@ -1825,8 +1862,17 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x001B18B4: inv_vista_gancho(c, 1); break;
     case 0x001C0D10: inv_vista_gancho(c, 0); break;
     case 0x001BB650: opt_gancho(c); break;
-    case 0x001A9CD0: carga_gancho(c); break;
-    case 0x001B7588: titulo_gancho(c); break;
+    case 0x001CD50C: journal_results(c->r[4].uw);break;
+    case 0x001A9CD0:
+        journal_card(c->r[4].uw);
+        if(!g_classico)carga_gancho(c);
+        break;
+    case 0x001B7588:
+        if(!g_classico)titulo_gancho(c);
+        else if(ok_end(c->r[4].uw) && ok_end(c->r[4].uw+0x79c))
+            g_titulo_estado=(int)rd32(c->r[4].uw+0x79c);
+        journal_title(g_titulo_estado);
+        break;
     case 0x001C3F10: pega_gancho(c); break;
     case 0x001C43D4: pega_tela_gancho(c); break;
     case 0x001AA7B8: salvar_tela_gancho(c); break;
@@ -1862,6 +1908,7 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
     case 0x00210008: dev_inimigo_visto(c->r[4].uw); break;   // CActorEnemy::onMove (dev.inc)
     case 0x001DAA14: dev_golpe_jogador(c->r[4].uw); if (ok_end(c->r[4].uw)) g_jogador = c->r[4].uw; break;   // CActorPlayer hit handling (dev.inc)
     case 0x002383C0:
+        journal_heal(c->r[4].uw,c->r[31].uw,c->f[12]);
         if ((mod_cheats() & CHEAT_HEALTH) && player_inventory(c->r[4].uw) && c->f[12] > 0.0f)
             c->f[12] = 0.0f;
         break;

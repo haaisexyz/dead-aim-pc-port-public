@@ -1579,7 +1579,10 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
         if (p8_antigo()) glGenTextures(1, &e->tex);
     }
     {
-        uint32_t* px = malloc(w * h * 4);
+        /* One synchronous decoder/upload on this GL context. Keep the common
+           sizes in bounded scratch storage. hdpack_note copies before return. */
+        static uint32_t scratch[256*256];
+        uint32_t* px = (size_t)w*h <= 256*256 ? scratch : malloc((size_t)w*h*4);
         stat_decodes++; stat_decode_px += w * h;
         int dressed;
         { long long td = gq_t0(); gs_decode_texture(tex0, texa, w, h, px); dressed = costume_apply(px,w,h,outfits); gq_acc(3, td); }   /* (k3: also the decode of a cache miss) */
@@ -1606,7 +1609,7 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
         }
         if (dressed) hdpack_forget(e->tex);
         else hdpack_note(e->tex, tex0, texa, 0, tw <= 10 && th <= 10 ? px : NULL);
-        free(px);
+        if (px!=scratch) free(px);
     }
     gq_acc(1, tq);
     e->used = 1; e->tex0_key = key; e->texa = texa; e->clut_hash = ch; e->page0 = page0; e->page1 = page1;

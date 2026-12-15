@@ -3,6 +3,8 @@
 // barras deslizantes. Tudo muda na hora e fica salvo em config\rda.ini.
 // Port nativo do Dead Aim por haaisexyz.
 #include <functional>
+static int hud_size=100,hud_alpha=100;
+extern "C" { int mute_background=0,stick_zone=0,mouse_x_pct=100,mouse_y_pct=100,invert_mouse_x=0; }
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -75,13 +77,13 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
     if (now - last_ms > 250) shown_ms = now;
     last_ms = now;
     const float seconds = (now % 600000) / 1000.0f;
-    const float fade = fminf(1.0f, (now - shown_ms) / 180.0f);
+    const float fade = fminf(1.0f, (now - shown_ms) / 180.0f)*(hud_alpha/100.f);
     auto alpha = [&](ImU32 c, float a = 1) -> ImU32 {
         const unsigned v = (unsigned)fminf(255, ((c >> IM_COL32_A_SHIFT) & 0xFF) * fade * a);
         return (c & ~IM_COL32_A_MASK) | (v << IM_COL32_A_SHIFT);
     };
 
-    const float s = fminf(h / 1080.0f, w / 1600.0f);
+    const float s = fminf(h / 1080.0f, w / 1600.0f)*(hud_size/100.f);
     const float inset = 44.0f*s;
     ImFont* font = g_hud_font ? g_hud_font : ImGui::GetFont();
     ImFont* bold = g_hud_bold ? g_hud_bold : font;
@@ -298,6 +300,13 @@ extern "C" void imgui_f1_inicia_prefs(const char* raiz, int tecla_launcher, cons
     snprintf(g_f1_arquivo, sizeof g_f1_arquivo, "%s\\config", raiz);
     CreateDirectoryA(g_f1_arquivo, NULL);
     strcat(g_f1_arquivo, "\\f1.ini");
+    hud_size=f1_le("hud_size",100,140); if(hud_size<60) hud_size=100;
+    hud_alpha=f1_le("hud_alpha",100,100); if(hud_alpha<0) hud_alpha=100;
+    mute_background=f1_le("mute_background",0,1); if(mute_background<0) mute_background=0;
+    stick_zone=f1_le("stick_zone",0,50); if(stick_zone<0) stick_zone=0;
+    mouse_x_pct=f1_le("mouse_x_pct",100,250); if(mouse_x_pct<10) mouse_x_pct=100;
+    mouse_y_pct=f1_le("mouse_y_pct",100,250); if(mouse_y_pct<10) mouse_y_pct=100;
+    invert_mouse_x=f1_le("invert_mouse_x",0,1); if(invert_mouse_x<0) invert_mouse_x=0;
     costume_bruce = f1_le("costume_bruce", 0, 1);
     costume_fongling = f1_le("costume_fongling", 0, 1);
     apply_costumes();
@@ -317,10 +326,10 @@ static void f1_salva_layout()
 #ifndef MENU_TESTE
     if (g_f1_arquivo[0])
     {
-        char valores[256]{};
+        char valores[512]{};
         const int n = snprintf(valores, sizeof valores,
-                               "font=%d\nwidth=%d\nheight=%d\nscale=%d\nshortcut=%d\nx=%d\ny=%d\ncostume_bruce=%d\ncostume_fongling=%d\n",
-                               g_f1.fonte, g_f1.largura, g_f1.altura, g_f1.escala, g_f1.atalho, g_f1.x, g_f1.y, costume_bruce, costume_fongling);
+                               "font=%d\nwidth=%d\nheight=%d\nscale=%d\nshortcut=%d\nx=%d\ny=%d\ncostume_bruce=%d\ncostume_fongling=%d\nhud_size=%d\nhud_alpha=%d\nmute_background=%d\nstick_zone=%d\nmouse_x_pct=%d\nmouse_y_pct=%d\ninvert_mouse_x=%d\n",
+                               g_f1.fonte, g_f1.largura, g_f1.altura, g_f1.escala, g_f1.atalho, g_f1.x, g_f1.y, costume_bruce, costume_fongling,hud_size,hud_alpha,mute_background,stick_zone,mouse_x_pct,mouse_y_pct,invert_mouse_x);
         for (int i = 0; i < n; ++i)
             if (valores[i] == '\n') valores[i] = '\0';
         if (!WritePrivateProfileSectionA("F1", valores, g_f1_arquivo))
@@ -823,8 +832,8 @@ static void l_teclas(const char* acao, const char* k1, const char* k2 = NULL, co
 
 // ---- categories ----
 static const char* const g_autor_port = "haaisexyz";
-enum { CAT_GAMEPLAY, CAT_INTERFACE, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_COSTUMES, CAT_CREDITS, CAT_DEV, CAT_N };
-static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Interface", "Graphics", "Display", "Audio", "Controls", "Costumes", "Credits", "Dev" };
+enum { CAT_GAMEPLAY, CAT_INTERFACE, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_COSTUMES, CAT_CREDITS, CAT_JOURNAL, CAT_DEV, CAT_N };
+static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Interface", "Graphics", "Display", "Audio", "Controls", "Costumes", "Credits", "Achievements", "Dev" };
 // Dev appears only with dev_cheats=1 in rda.ini.
 static int cat_n(void) { return dev_ativo() ? CAT_N : CAT_N - 1; }
 static const char* const g_cat_desc[CAT_N] = {
@@ -836,16 +845,30 @@ static const char* const g_cat_desc[CAT_N] = {
     "Mouse and keyboard. Key bindings are changed in the launcher.",
     "Choose a costume for each playable character.",
     "Credits for the native PC port and the original game.",
+    "Offline achievements and lifetime statistics.",
     "Developer tools: weapons, items, player, rooms, story flags and debug views. Only with dev_cheats=1.",
 };
 
 #include "menu_dev.inc"
+#ifndef MENU_TESTE
+#include "journal_ui.inc"
+extern "C" void journal_open(void){g_secao=CAT_JOURNAL;g_busca[0]=0;}
+#endif
 static void categoria(MenuCfg* c, int cat)
 {
     char buf[96];
     switch (cat)
     {
     case CAT_INTERFACE:
+        grupo("COMBAT HUD");
+        if(tabela("##hud120")){
+            if(l_int("HUD size","Modern HUD scale.",&hud_size,60,140,"%d%%")) g_f1_pendente=true;
+            if(l_int("HUD opacity","Modern HUD opacity.",&hud_alpha,0,100,"%d%%")) g_f1_pendente=true;
+            ImGui::EndTable();
+        }
+        if(!g_buscando && ImGui::Button("Reset HUD size and opacity")){
+            hud_size=hud_alpha=100;g_f1_pendente=true;ui_som(1);
+        }
         grupo("SHORTCUT");
         if (tabela("##f1_shortcut"))
         {
@@ -1089,17 +1112,33 @@ static void categoria(MenuCfg* c, int cat)
         grupo("VOLUME");
         if (tabela("##aud"))
         {
+            if(l_chave("Mute in background","Mute game audio while another window has focus.",&mute_background)){g_f1_pendente=true;c->aplicou(MENU_VOL);}
             if (l_int("Master volume", "Volume of everything: music, sound effects, voices and movies.", c->volume, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
             if (c->vol_musica && l_int("Music", "Volume of the background music only.", c->vol_musica, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
             if (c->vol_efeitos && l_int("Sound effects", "Volume of the game's sounds: shots, enemies, voices, footsteps and the ambience of each place. Movies follow the master volume.", c->vol_efeitos, 0, 100, "%d%%")) c->aplicou(MENU_VOL);
             if (c->ui_sons && l_chave("Interface sounds", "Short, quiet clicks when you move through and change options in the port's menus.", c->ui_sons)) c->aplicou(MENU_SONS);
             ImGui::EndTable();
         }
+        if(!g_buscando && ImGui::Button("Reset audio settings")){
+            *c->volume=100;mute_background=0;
+            if(c->vol_musica)*c->vol_musica=100;
+            if(c->vol_efeitos)*c->vol_efeitos=100;
+            if(c->ui_sons)*c->ui_sons=1;
+            c->aplicou(MENU_VOL);c->aplicou(MENU_SONS);g_f1_pendente=true;ui_som(1);
+        }
         break;
     case CAT_CONTROLS:
+        if(!g_buscando && ImGui::Button("Reset mouse axes and stick deadzone")){
+            mouse_x_pct=mouse_y_pct=100;invert_mouse_x=stick_zone=0;
+            g_f1_pendente=true;ui_som(1);
+        }
         grupo("MOUSE");
         if (tabela("##mouse"))
         {
+            if(l_int("Horizontal input","Relative mouse X multiplier.",&mouse_x_pct,10,250,"%d%%")) g_f1_pendente=true;
+            if(l_int("Vertical input","Relative mouse Y multiplier.",&mouse_y_pct,10,250,"%d%%")) g_f1_pendente=true;
+            if(l_chave("Invert horizontal","Reverse relative mouse X.",&invert_mouse_x)) g_f1_pendente=true;
+            if(l_int("Stick deadzone","Both XInput sticks. Zero restores XInput defaults.",&stick_zone,0,50,"%d%%")) g_f1_pendente=true;
             if (l_chave("Mouse control", "Turn and aim with the mouse. Off: keyboard and controller only.", c->mouse_on)) c->aplicou(MENU_MOUSE);
             ImGui::BeginDisabled(!*c->mouse_on);
             if (l_float("Sensitivity", "How fast the camera turns with the mouse.", c->mouse_sens, 0.1f, 10.0f, "%.1f")) c->aplicou(MENU_SENS);
@@ -1156,6 +1195,11 @@ static void categoria(MenuCfg* c, int cat)
         nota("Costumes apply during gameplay. Pre-rendered movies keep the original outfits.");
         break;
     }
+    case CAT_JOURNAL:
+#ifndef MENU_TESTE
+        if(!g_buscando) logbook::panel();
+#endif
+        break;
     case CAT_CREDITS:
         grupo("CREDITS");
         if (tabela("##credits"))
@@ -1316,6 +1360,7 @@ static void titulo_texto(ImDrawList* d, ImFont* f, float fs, ImVec2 p, ImU32 c, 
     }
     espacado(d, f, fs, p, c, t, esp);
 }
+#include "menu_diagnostics.inc"
 extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float ih)
 {
     if (!g_ok || W < 320 || H < 240 || iw <= 0 || ih <= 0) return;
@@ -1374,13 +1419,13 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
         }
         else if (est == 20)
         {   // LOAD GAME / NEW GAME / OPTION, one under the other
-            static const char* nomes[3] = { "LOAD GAME", "NEW GAME", "OPTIONS" };
+            static const char* nomes[4] = { "LOAD GAME", "NEW GAME", "OPTIONS", "ACHIEVEMENTS" };
             const float fs = 14.5f * s, esp = 3.4f * s;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 4; i++)
             {
-                const bool ok = i >= g_titulo_min && i <= g_titulo_max;
-                const float sel = anima(ImGui::GetID(nomes[i]), i == cur ? 1.0f : 0.0f, 16.0f);
-                const ImVec2 c = P(TITULO_MENU_X, TITULO_MENU_Y0 + i * TITULO_MENU_DY);
+                const bool ok = i==TITLE_JOURNAL || (i >= g_titulo_min && i <= g_titulo_max);
+                const float sel = anima(ImGui::GetID(nomes[i]), i == (journal_hover ? TITLE_JOURNAL : cur) ? 1.0f : 0.0f, 16.0f);
+                const TitleRect row=title_rect(est,i); const ImVec2 c=P(row.x,row.y);
                 const float w = largura_espacado(f, fs, nomes[i], esp);
                 ImVec4 tc = ok ? mistura(TITULO_APAGADO, TEXTO, sel) : ImVec4(0.34f, 0.34f, 0.33f, 1);
                 const ImVec2 p(c.x - w * 0.5f, c.y - fs * 0.55f);
@@ -1408,7 +1453,7 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
             for (int i = 0; i < 3; i++)
             {
                 const float sel = anima(ImGui::GetID(nomes[i]), i == cur ? 1.0f : 0.0f, 16.0f);
-                const ImVec2 c = P(TITULO_DIF_X0 + i * TITULO_DIF_DX, TITULO_DIF_Y);
+                const TitleRect row=title_rect(est,i); const ImVec2 c=P(row.x,row.y);
                 const float w = largura_espacado(f, fs, nomes[i], esp);
                 titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), nomes[i], esp, 0.6f * a);
                 if (sel > 0.01f)
@@ -1425,6 +1470,7 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
             }
         }
     }
+    debug_areas(DBG_TITLE,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -1480,7 +1526,8 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
             {
                 const float sel = anima(ImGui::GetID(nomes[v]), g_carga_sim == v ? 1.0f : 0.0f, 18.0f);
                 const ImVec2 m0 = P(v ? CARGA_SIM_X : CARGA_NAO_X, CARGA_BOTAO_Y);
-                const ImVec2 r0(m0.x - CARGA_BOTAO_W * sx, m0.y - CARGA_BOTAO_H * s), r1(m0.x + CARGA_BOTAO_W * sx, m0.y + CARGA_BOTAO_H * s);
+                const MenuBox answer=menu_answer(v,CARGA_BOTAO_Y);
+                const ImVec2 r0=P(answer.x0,answer.y0),r1=P(answer.x1,answer.y1);
                 d->AddRectFilled(r0, r1, cor(mistura(ImVec4(0.06f, 0.065f, 0.07f, 1), ImVec4(0.42f, 0.08f, 0.07f, 1), sel), a));
                 d->AddRect(r0, r1, cor(mistura(ImVec4(1, 1, 1, 0.16f), ACENTO_VIVO, sel), a), 0, 0, fmaxf(1.0f, s * 0.8f));
                 const float bs = 10.5f * s, be = 3.0f * s, bw = largura_espacado(f, bs, nomes[v], be);
@@ -1496,6 +1543,7 @@ extern "C" void imgui_carga(int W, int H, float ix, float iy, float iw, float ih
         const ImVec2 c = P(320, 448);
         titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.5f), cor(APAGADO, a * 0.85f), t, esp, 0);
     }
+    debug_areas(DBG_SLOTS,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -1553,7 +1601,8 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
             {
                 const float sel = anima(ImGui::GetID(v ? "cartao_sim" : "cartao_nao"), g_cartao_sim == v ? 1.0f : 0.0f, 18.0f);
                 const ImVec2 m0 = P(v ? CARGA_SIM_X : CARGA_NAO_X, CARTAO_BOTAO_Y);
-                const ImVec2 r0(m0.x - CARGA_BOTAO_W * sx, m0.y - CARGA_BOTAO_H * s), r1(m0.x + CARGA_BOTAO_W * sx, m0.y + CARGA_BOTAO_H * s);
+                const MenuBox answer=menu_answer(v,CARTAO_BOTAO_Y);
+                const ImVec2 r0=P(answer.x0,answer.y0),r1=P(answer.x1,answer.y1);
                 d->AddRectFilled(r0, r1, cor(mistura(ImVec4(0.06f, 0.065f, 0.07f, 1), ImVec4(0.42f, 0.08f, 0.07f, 1), sel), a));
                 d->AddRect(r0, r1, cor(mistura(ImVec4(1, 1, 1, 0.16f), ACENTO_VIVO, sel), a), 0, 0, fmaxf(1.0f, s * 0.8f));
                 const float bs = 10.5f * s, be = 3.0f * s, bw = largura_espacado(f, bs, nomes[v], be);
@@ -1580,6 +1629,7 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
         const ImVec2 c = P(320, 448);
         titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.5f), cor(APAGADO, a * 0.85f), t, esp, 0);
     }
+    debug_areas(DBG_CARD,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -1627,7 +1677,8 @@ static void opt_sub_desenha(ImDrawList* d, ImFont* f, float s, float sx, float a
             const bool fim = dir < 0 ? g_opt_tipo <= 0 : g_opt_tipo >= g_opt_tipo_max;
             const float h = anima(ImGui::GetID(dir < 0 ? "opt_esq" : "opt_dir"), foco == dir && !fim ? 1.0f : 0.0f, 18.0f);
             const ImVec2 q = P(OPT_TIPO_X + dir * OPT_TIPO_DX, OPT_TIPO_Y);
-            const ImVec2 r0(q.x - 14 * sx, q.y - 11 * s), r1(q.x + 14 * sx, q.y + 11 * s);
+            const MenuBox box=option_arrow(dir);
+            const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
             d->AddRectFilled(r0, r1, cor(mistura(ImVec4(0.06f, 0.065f, 0.07f, 1), ImVec4(0.42f, 0.08f, 0.07f, 1), h), a));
             d->AddRect(r0, r1, cor(mistura(ImVec4(1, 1, 1, fim ? 0.06f : 0.16f), ACENTO_VIVO, h), a), 0, 0, fmaxf(1.0f, s * 0.8f));
             opt_seta(d, q, 4.2f * s, dir, cor(fim ? ImVec4(0.30f, 0.30f, 0.30f, 1) : mistura(TITULO_APAGADO, TEXTO, h), a));
@@ -1679,7 +1730,8 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
     if (g_opt_tela != 0 && g_opt_tela != 6)
     {
         opt_sub_desenha(d, f, s, sx, a, P);
-        ImGui::Render();
+        debug_areas(DBG_OPTIONS,ix,iy,iw,ih);
+    ImGui::Render();
         ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
         return;
     }
@@ -1705,7 +1757,8 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         const int id = g_opt_ids[i];
         const float y = opt_linha_y(i, id);
         const float sel = anima(ImGui::GetID(opt_nome(id)), id == g_opt_atual ? 1.0f : 0.0f, 18.0f);
-        const ImVec2 r0 = P(OPT_X0, y - OPT_DY * 0.5f + 2), r1 = P(OPT_X1, y + OPT_DY * 0.5f - 2);
+        const MenuBox box=menu_row(OPT_X0,OPT_X1,y,OPT_DY);
+        const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
         {   // a hairline above the first of the entries that leave (RESTART in play, else EXIT)
             bool tem12 = false; for (int k = 0; k < g_opt_n && k < 16; k++) if (g_opt_ids[k] == 12) tem12 = true;
             if (id == 12 || (id == 13 && !tem12)) d->AddRectFilled(P(OPT_X0, y - OPT_DY * 0.8f), P(OPT_X1, y - OPT_DY * 0.8f + fmaxf(1.0f, 1.0f / s)), cor(ImVec4(1, 1, 1, 0.08f), a));
@@ -1770,13 +1823,15 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         {
             const float sel = anima(ImGui::GetID(v ? "opt_nao" : "opt_sim"), g_opt_perg == v ? 1.0f : 0.0f, 18.0f);
             const ImVec2 m0 = P(v ? CARGA_NAO_X : CARGA_SIM_X, OPT_PERG_BOTAO_Y);
-            const ImVec2 r0(m0.x - CARGA_BOTAO_W * sx, m0.y - CARGA_BOTAO_H * s), r1(m0.x + CARGA_BOTAO_W * sx, m0.y + CARGA_BOTAO_H * s);
+            const MenuBox answer=menu_answer(!v,OPT_PERG_BOTAO_Y);
+                const ImVec2 r0=P(answer.x0,answer.y0),r1=P(answer.x1,answer.y1);
             d->AddRectFilled(r0, r1, cor(mistura(ImVec4(0.06f, 0.065f, 0.07f, 1), ImVec4(0.42f, 0.08f, 0.07f, 1), sel), a));
             d->AddRect(r0, r1, cor(mistura(ImVec4(1, 1, 1, 0.16f), ACENTO_VIVO, sel), a), 0, 0, fmaxf(1.0f, s * 0.8f));
             const float bs = 10.5f * s, be = 3.0f * s, bw = largura_espacado(f, bs, nomes[v], be);
             titulo_texto(d, f, bs, ImVec2(m0.x - bw * 0.5f, m0.y - bs * 0.56f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), nomes[v], be, 0);
         }
     }
+    debug_areas(DBG_OPTIONS,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -2107,7 +2162,8 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
             const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
             const bool atual = foco == 0 ? g_inv_menu == i : i == pagina;
             const float sel = anima(ImGui::GetID(nomes[i]), atual ? (foco == 0 ? 1.0f : 0.55f) : (rato == i ? 0.35f : 0.0f), 18.0f);
-            const ImVec2 r0 = P(INV_MENU_X0, yc - INV_MENU_DY * 0.5f + 2), r1 = P(INV_MENU_X1, yc + INV_MENU_DY * 0.5f - 2);
+            const MenuBox box=inventory_row(i);
+            const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
             if (sel > 0.01f)
             {
                 d->AddRectFilled(r0, r1, cor(ImVec4(0.12f, 0.125f, 0.135f, 0.95f), a * sel));
@@ -2120,8 +2176,8 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
     }
     auto celula = [&](int c, int r, ImVec2& r0, ImVec2& r1)
     {
-        const float y0 = INV_LINHA_Y0 + INV_LINHA_DY * r, y1 = fminf(y0 + INV_LINHA_H, INV_COL_Y1);
-        r0 = P(inv_col_x0[c] + 2, y0 + 2); r1 = P(inv_col_x1[c] - 2, y1 - 2);
+        const MenuBox b=inventory_cell(c,r);
+        r0=P(b.x0,b.y0);r1=P(b.x1,b.y1);
     };
     if (pagina == 1 || pagina == 2)
     {   // MAP / FILE: the page's heading, the floors (the game's labels, lit and clickable), the arrows and the open button
@@ -2216,6 +2272,7 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
         const ImVec2 c = P(320, 470);
         titulo_texto(d, f, hs, ImVec2(c.x - w * 0.5f, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);
     }
+    debug_areas(DBG_INVENTORY,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -2261,7 +2318,8 @@ extern "C" void imgui_pega(int W, int H, float ix, float iy, float iw, float ih)
         for (int i = 0; i < 5; i++)
         {
             const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
-            const ImVec2 r0 = P(INV_MENU_X0, yc - INV_MENU_DY * 0.5f + 2), r1 = P(INV_MENU_X1, yc + INV_MENU_DY * 0.5f - 2);
+            const MenuBox box=inventory_row(i);
+            const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
             if (i == 0)
             {
                 d->AddRectFilled(r0, r1, cor(ImVec4(0.12f, 0.125f, 0.135f, 0.95f), a * 0.55f));
@@ -2342,7 +2400,7 @@ extern "C" void imgui_vista(int W, int H, float ix, float iy, float iw, float ih
         titulo_texto(d, f, hs, ImVec2(q.x - w * 0.5f, q.y - hs * 0.5f), cor(APAGADO, a), t, he, 0);
     }
     {   // BACK, top right
-        const ImVec2 r0 = P(556, 8), r1 = P(628, 30);
+        const ImVec2 r0=P(viewer_back.x0,viewer_back.y0), r1=P(viewer_back.x1,viewer_back.y1);
         const float k = anima(ImGui::GetID("vista_volta"), rato == VISTA_VOLTA ? 1.0f : 0.0f, 18.0f);
         d->AddRectFilled(r0, r1, cor(ImVec4(0.10f + 0.05f * k, 0.105f + 0.05f * k, 0.115f + 0.05f * k, 0.95f), a));
         d->AddRect(r0, r1, cor(ImVec4(1, 1, 1, 0.12f + 0.2f * k), a), 0, 0, lw);
@@ -2365,7 +2423,8 @@ extern "C" void imgui_vista(int W, int H, float ix, float iy, float iw, float ih
         const ImVec2 c = P(gx, gy);
         const bool sobre = rato == dir && pode;
         const float k = anima(ImGui::GetID(0x7000 + dir), sobre ? 1.0f : 0.0f, 18.0f);
-        const ImVec2 r0 = P(gx - 16, gy - 16), r1 = P(gx + 16, gy + 16);
+        const MenuBox box=viewer_arrow(mapa,dir);
+        const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
         d->AddRectFilled(r0, r1, cor(ImVec4(0.08f + 0.06f * k, 0.085f + 0.06f * k, 0.095f + 0.06f * k, pode ? 0.9f : 0.5f), a));
         d->AddRect(r0, r1, cor(ImVec4(1, 1, 1, pode ? 0.12f + 0.25f * k : 0.05f), a), 0, 0, lw);
         const float h = 6.0f * s, w = 4.5f * s;
@@ -2383,6 +2442,7 @@ extern "C" void imgui_vista(int W, int H, float ix, float iy, float iw, float ih
         const ImVec2 c = P(24, 466);
         titulo_texto(d, f, hs, ImVec2(c.x, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);
     }
+    debug_areas(DBG_VIEW,ix,iy,iw,ih);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
@@ -2548,6 +2608,7 @@ static void icone_secao(ImDrawList* d, int secao, ImVec2 centro, float s, ImU32 
         d->PathArcTo(p(0,-9),4*s,0,pi,12);
         d->PathStroke(cor_icone,0,1.5f*s);
         break;
+    case CAT_JOURNAL: circulo(0,-3,7); linha(-4,3,-5,10); linha(4,3,5,10); break;
     case CAT_CREDITS:
         circulo(0, -5, 4);
         d->PathArcTo(p(0, 8), 8 * s, pi, 2 * pi, 16);

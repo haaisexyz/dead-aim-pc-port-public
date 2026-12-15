@@ -50,6 +50,21 @@ static volatile LONG g_n_present;    // quadros entregues à janela (contador de
 static volatile LONGLONG g_t_present; // instante (QueryPerformanceCounter) da última entrega
 static FILE* g_bench_frames;
 static LONGLONG g_recent_present[128];
+unsigned present_intervals(float *ms,unsigned capacity)
+{
+    LARGE_INTEGER freq;
+    if(!QueryPerformanceFrequency(&freq) || !freq.QuadPart)return 0;
+    unsigned index=(unsigned)InterlockedCompareExchange(&g_n_present,0,0);
+    unsigned count=0;
+    LONGLONG end=InterlockedCompareExchange64(&g_recent_present[index&127],0,0);
+    while(count<capacity && count<127 && end>0){
+        LONGLONG begin=InterlockedCompareExchange64(&g_recent_present[(--index)&127],0,0);
+        if(begin<=0 || begin>=end)break;
+        ms[count++]=(float)((end-begin)*1000.0/freq.QuadPart);
+        end=begin;
+    }
+    return count;
+}
 static void conta_present(void)
 {
     LARGE_INTEGER q;
@@ -95,6 +110,10 @@ static PortHud g_hud_frames[3];
 #define WM_MENU_APLICA (WM_APP + 7)   // mudanças que mexem na janela: feitas fora do desenho
 void audio_volume(float v); void audio_volumes_grupos(float musica, float efeitos);
 extern volatile unsigned long g_flip_count;
+#include "journal.h"
+volatile int journal_hover;
+void title_open_journal(void){PostMessage(g_wnd,WM_MENU_APLICA,4,0);}
+unsigned long long pointer_debug_sample;
 static char g_root[MAX_PATH];
 extern volatile uint32_t g_host_pad;   // botões do controle no formato do PS2 (lido pelo servidor de controle)
 extern volatile int g_host_lx, g_host_ly, g_host_rx, g_host_ry;
@@ -365,8 +384,14 @@ BOOL rda_xinput_state(XINPUT_STATE* state)
     return TRUE;
 }
 
+extern int mute_background,stick_zone,mouse_x_pct,mouse_y_pct,invert_mouse_x;
+static void sync_volume(void){
+    audio_volume(mute_background && GetForegroundWindow()!=g_wnd ? 0.f : g_volume/100.f);
+}
 static int pad_axis(int value, int deadzone)
 {
+    int zone=__atomic_load_n(&stick_zone,__ATOMIC_RELAXED);
+    if(zone)deadzone=32767*zone/100;
     if (value > deadzone) return 128 + (value - deadzone) * 127 / (32767 - deadzone);
     if (value < -deadzone) return 128 + (value + deadzone) * 128 / (32768 - deadzone);
     return 128;
@@ -824,6 +849,10 @@ static float g_rolou_x = -1, g_rolou_y = -1;   // inventory: the row cell a hove
 static int g_pulso_x, g_pulso_tri;
 static volatile LONG g_roda;   // wheel notches not yet sent (game menus)
 static DWORD g_confirmou_t;   // when a click last confirmed an entry
+// The EE may poll after the pointer has moved. Pair the press with
+// its client position and discard it if the viewport changed meanwhile.
+static SRWLOCK press_lock=SRWLOCK_INIT;
+static struct { unsigned serial; POINT pt; int x,y,w,h; } menu_press;
 static unsigned g_menu_toques_ant;   // last left click handled by the game's menus
 #define CONFIRMA() (g_pulso_x = 3, g_confirmou_t = GetTickCount())
 // something on screen the pointer can use: menu text this frame (gs_gl.c), or the inventory's frame
@@ -868,7 +897,21 @@ static int menu_mouse(uint32_t* b)
     }
     { static int teste = -1; if (teste < 0) teste = getenv("RDA_CLIQUE") != NULL || getenv("RDA_PONTEIRO") != NULL; if (teste) g_menu_cursor = 1; }
     if (!g_menu_cursor || g_img_w <= 0 || g_img_h <= 0) { g_menu_toques_ant = g_mb_esq_toques; nav.on = 0; return 0; }
-    POINT pt; GetCursorPos(&pt); ScreenToClient(g_wnd, &pt);
+    POINT pt;
+    static int scripted=-1;
+    if(scripted<0) scripted=getenv("RDA_CLIQUE") || getenv("RDA_PONTEIRO");
+    if (!GetCursorPos(&pt) || !ScreenToClient(g_wnd,&pt) || (!scripted && GetForegroundWindow()!=g_wnd)) {
+        g_menu_toques_ant=g_mb_esq_toques; nav.on=0; return 1;
+    }
+    const unsigned toques=__atomic_load_n(&g_mb_esq_toques,__ATOMIC_ACQUIRE);
+    if(toques!=g_menu_toques_ant && !scripted && !g_lightgun){
+        AcquireSRWLockShared(&press_lock);
+        if(menu_press.serial==toques && menu_press.x==g_img_x && menu_press.y==g_img_y &&
+           menu_press.w==g_img_w && menu_press.h==g_img_h)pt=menu_press.pt;
+        else g_menu_toques_ant=toques;
+        ReleaseSRWLockShared(&press_lock);
+    }
+    int simulated=0;
     float gx = (pt.x - g_img_x) * 640.0f / g_img_w, gy = (pt.y - g_img_y) * (g_progressivo ? 480.0f : 448.0f) / g_img_h;
     int clique_teste = 0;
     {   // test: RDA_CLIQUE="x,y@vsync;..." clicks at those game-screen coordinates (the test pointer stays there)
@@ -890,7 +933,7 @@ static int menu_mouse(uint32_t* b)
         }
         if (cl && tx >= 0)
         {   // (the window point too, so a test click reaches the QUIT GAME button's hit test)
-            gx = tx; gy = ty;
+            simulated=1; gx = tx; gy = ty;
             pt.x = (LONG)(g_img_x + tx * g_img_w / 640.0f); pt.y = (LONG)(g_img_y + ty * g_img_h / (g_progressivo ? 480.0f : 448.0f));
         }
     }
@@ -898,11 +941,16 @@ static int menu_mouse(uint32_t* b)
     GsMenuItem cur; const int grade = menu_cursor(&cur);
     if (g_rolou_x >= 0 && (!grade || fabsf(gx - g_rolou_x) > 30 || fabsf(gy - g_rolou_y) > 30)) g_rolou_x = -1;   // left that row cell   // the inventory: the frame is the highlight
     const unsigned seq = __atomic_load_n(&g_gs_menu_seq, __ATOMIC_ACQUIRE);
-    const unsigned toques = g_mb_esq_toques;
     int clicou = (toques != g_menu_toques_ant && !g_mouse_trava) || clique_teste; g_menu_toques_ant = toques;
     // the second click of a double click that already confirmed (on the entry that was highlighted): the next
     // screen is coming in, often still empty, and it took that click as one more X (NO reopened the prompt)
-    if (clicou && GetTickCount() - g_confirmou_t < 400) clicou = 0;
+    static POINT previous_press;
+    if (clicou && !simulated) {
+        if (g_confirmou_t && GetTickCount()-g_confirmou_t<GetDoubleClickTime() &&
+            labs(pt.x-previous_press.x)*2<=GetSystemMetrics(SM_CXDOUBLECLK) &&
+            labs(pt.y-previous_press.y)*2<=GetSystemMetrics(SM_CYDOUBLECLK)) clicou=0;
+        else previous_press=pt;
+    }
     if (g_imgui_ok)
     {   // QUIT GAME, bottom right (menu_imgui.cpp draws it): a click there opens the quit box, never reaches the game
         RECT cr; float r[4];
@@ -916,6 +964,14 @@ static int menu_mouse(uint32_t* b)
             }
         }
     }
+    // GS sprites and port overlays have different logical heights.
+    const float sprite_y=gy;
+    if(!simulated) gy=menu_y(pt.y,g_img_y,g_img_h,480);
+    { extern int g_dev_cheats; if(g_dev_cheats){
+        float xy[2]={gx,gy};unsigned long long sample;
+        memcpy(&sample,xy,sizeof sample);
+        __atomic_store_n(&pointer_debug_sample,sample,__ATOMIC_RELEASE);
+    }}
     if (mv_nativo() || fv_nativo())
     {   // the detailed floor map (drag it, arrows glide it) / the file reader (a click turns the page, the arrows turn
         // back and forth); BACK on both (mods.c mv_* / fv_*: the map's own position, the game's page commands)
@@ -1011,7 +1067,7 @@ static int menu_mouse(uint32_t* b)
         if (g_opt_tela != 0)
         {   // its sub-screens: the type's arrows change it, BACK leaves (the game's own exit)
             int foco = opt_sub_em(gx, gy);
-            if (g_opt_tela == 4 && foco != 2) foco = 0;
+            if (g_opt_tela != 1 && g_opt_tela != 2 && foco != 2) foco = 0;
             g_opt_sub_foco = foco;
             if (clicou && foco)
             {
@@ -1043,7 +1099,7 @@ static int menu_mouse(uint32_t* b)
     {   // the pickup question (GET ITEM, drawn by the game): hovering YES / NO chooses it, a click confirms it, as the
         // game's left / right and X (mods.c pega_gancho)
         static float px_ant = -1, py_ant = -1;
-        const int v = pega_em(it, n, gx, gy);
+        const int v = pega_em(it, n, gx, sprite_y);
         g_pega_mouse = v;
         const int mexeu = fabsf(gx - px_ant) > 0.5f || fabsf(gy - py_ant) > 0.5f; px_ant = gx; py_ant = gy;
         if (clicou && v >= 0) { __atomic_store_n(&g_pega_cmd, TITULO_DECIDE << 8 | v, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
@@ -1083,12 +1139,19 @@ static int menu_mouse(uint32_t* b)
     {   // the title's menus are the port's (menu_imgui.cpp imgui_titulo): hovering an entry moves the game's cursor
         // there and a click decides it, straight on the game's title task (mods.c titulo_gancho), no pad presses
         static float tx_ant = -1, ty_ant = -1;
-        const float kx = titulo_k((float)g_img_w, (float)g_img_h * (g_progressivo ? 1.0f : 480.0f / 448.0f));
+        const float kx = titulo_k((float)g_img_w, (float)g_img_h);
         const int est = g_titulo_estado;
-        const float ty = est == 17 && !g_progressivo && !clique_teste ? gy * (480.0f / 448.0f) : gy;
+        const float ty = gy;
         const int item = titulo_item_em(est, 320.0f + (gx - 320.0f) / kx, ty);
+        const int mexeu = gx!=tx_ant || gy!=ty_ant;
+        tx_ant=gx;ty_ant=gy;
+        if(est!=20 || clicou || (mexeu && item>=0)) journal_hover=est==20 && item==TITLE_JOURNAL;
+        if(est==20 && item==TITLE_JOURNAL){
+            if(clicou && g_titulo_pronto) PostMessage(g_wnd,WM_MENU_APLICA,4,0);
+            nav.on=0;return 1;
+        }
         g_titulo_options_mouse = est == 17 && item == OPT_KEYBINDS_ID;
-        const int mexeu = fabsf(gx - tx_ant) > 0.5f || fabsf(gy - ty_ant) > 0.5f; tx_ant = gx; ty_ant = gy;
+
         if (clicou)
         {
             int cmd = 0;
@@ -1101,6 +1164,7 @@ static int menu_mouse(uint32_t* b)
         nav.on = 0; hover_t = 0;
         return 1;
     }
+    gy=sprite_y;
     // what the pointer is on: a cell or Menu Select entry in the inventory, else an entry's text
     int alvo = 0; float ax = gx, ay = gy;
     if (grade) alvo = inv_area(gx, gy);
@@ -1175,12 +1239,21 @@ static int menu_mouse(uint32_t* b)
     return 1;
 }
 
+static LONG axis_scale(LONG delta,int percent,int *carry){
+    if(percent==100){*carry=0;return delta;}
+    long long scaled=(long long)delta*percent+*carry;
+    *carry=(int)(scaled%100);
+    return (LONG)(scaled/100);
+}
 static void mouse_relativo(LONG dx, LONG dy)
 {
     // a game menu: show the pointer, but only once the game has given the player no command for a quarter of a
     // second (a slow or loading frame in play used to release the mouse and show the pointer mid-game)
     if (g_mouse_preso && !g_menu && (dx || dy) && em_menu_firme()) g_menu_mouse_moveu = 1;
     if (!g_mouse_preso || g_menu) return;
+    static int cx,cy;
+    dx=axis_scale(dx,invert_mouse_x?-mouse_x_pct:mouse_x_pct,&cx);
+    dy=axis_scale(dy,mouse_y_pct,&cy);
     if (g_shoulder_aim) {
         if (!em_jogo_agora()) return;
         __atomic_add_fetch(&g_pc_mdx,(int)dx,__ATOMIC_RELEASE);
@@ -1464,7 +1537,10 @@ static void poll_input(void)
                 const LONG r = InterlockedExchange(&g_roda, 0);
                 if (r && g_titulo_pronto && (g_titulo_estado == 20 || g_titulo_estado == 22))
                 {
-                    int alvo = g_titulo_cursor + (r > 0 ? -1 : 1);
+                    int main_list=g_titulo_estado==20;
+                    int alvo = (main_list && journal_hover ? TITLE_JOURNAL : g_titulo_cursor) + (r > 0 ? -1 : 1);
+                    if(main_list && alvo>=TITLE_JOURNAL){journal_hover=1;alvo=g_titulo_cursor;}
+                    else journal_hover=0;
                     if (alvo < g_titulo_min) alvo = g_titulo_min; if (alvo > g_titulo_max) alvo = g_titulo_max;
                     if (alvo != g_titulo_cursor) __atomic_store_n(&g_titulo_cmd, TITULO_SOBRE << 8 | alvo, __ATOMIC_RELEASE);
                 }
@@ -1563,7 +1639,11 @@ static void poll_input(void)
         if (w & XINPUT_GAMEPAD_A) pad |= B_CROSS;
         if (w & XINPUT_GAMEPAD_B) pad |= B_CIR;
         if (w & XINPUT_GAMEPAD_X) pad |= B_SQR;
-        if (w & XINPUT_GAMEPAD_Y) pad |= B_TRI;
+        static int held_y;
+        if ((w & XINPUT_GAMEPAD_Y) && g_imgui_ok && titulo_nativo() && g_titulo_estado==20 && g_titulo_pronto) {
+            if(!held_y && ativo) PostMessage(g_wnd,WM_MENU_APLICA,4,0);
+        } else if(w & XINPUT_GAMEPAD_Y) pad |= B_TRI;
+        held_y=(w & XINPUT_GAMEPAD_Y)!=0;
         if (gp->bLeftTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) pad |= B_L2;
         if (gp->bRightTrigger > XINPUT_GAMEPAD_TRIGGER_THRESHOLD) pad |= B_R2;
 
@@ -1626,7 +1706,20 @@ static void poll_input(void)
 static void mouse_botoes(USHORT f)
 {
     static int nlog;
-    if (f & RI_MOUSE_LEFT_BUTTON_DOWN)  { g_mb_esq = 1; g_mb_esq_toques++; if (nlog++ < 40) fprintf(stderr, "[mouse] esquerdo apertado\n"); }
+    if (f & RI_MOUSE_LEFT_BUTTON_DOWN)  { g_mb_esq = 1;
+        if(g_menu_cursor && !g_menu && !g_keybind_menu && GetForegroundWindow()==g_wnd){
+            DWORD pos=GetMessagePos();
+            POINT p={(short)LOWORD(pos),(short)HIWORD(pos)};
+            if(ScreenToClient(g_wnd,&p)){
+                AcquireSRWLockExclusive(&press_lock);
+                menu_press.serial=g_mb_esq_toques+1;
+                menu_press.pt=p;menu_press.x=g_img_x;menu_press.y=g_img_y;
+                menu_press.w=g_img_w;menu_press.h=g_img_h;
+                ReleaseSRWLockExclusive(&press_lock);
+            }
+        }
+        __atomic_add_fetch(&g_mb_esq_toques,1,__ATOMIC_RELEASE);
+        if (nlog++ < 40) fprintf(stderr, "[mouse] esquerdo apertado\n"); }
     if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { g_mb_dir = 1; g_mb_dir_toques++; if (nlog++ < 40) fprintf(stderr, "[mouse] direito apertado\n"); }
     if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) g_mb_meio = 1;
     if (f & (RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN)) g_mb_lado = 1;
@@ -2182,7 +2275,7 @@ static void menu_aplicou(int item)
 {
     switch (item)
     {
-    case MENU_VOL: audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f); break;
+    case MENU_VOL: sync_volume(); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f); break;
     case MENU_RENDER: gsgl_opcoes(); break;
     case MENU_TELA: g_ws_atual = gsgl_cfg_wide = g_ws; break;
     case MENU_BESQ: g_bind_esq = g_bot_bit[g_mi_esq & 7]; break;
@@ -2755,6 +2848,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
             }
         }
     }
+    if(g_imgui_ok) journal_frame(W,H,g_menu || keybinds || inv_nativo() || mv_visivel() || fv_visivel() || opt_nativa() || carga_nativa() || titulo_nativo());
     if (ponteiro_proprio()) desenha_ponteiro(W, H);
     if (g_imgui_ok) imgui_f1_overlay(W, H, g_menu || keybinds);
     if (g_capture_final) { g_capture_final = 0; capture_layer(0, 0, W, H, 0); }   // teste: imagem final com HUD, mira e menu
@@ -2996,7 +3090,7 @@ static void menu_muda(int i, int d)
     case M_MOUSE: g_mouse_on = !g_mouse_on; break;
     case M_BESQ: g_bind_esq = g_bot_bit[(bot_idx(g_bind_esq) + 8 + d) % 8]; break;
     case M_BDIR: g_bind_dir = g_bot_bit[(bot_idx(g_bind_dir) + 8 + d) % 8]; break;
-    case M_VOL: g_volume += 10 * d; if (g_volume < 0) g_volume = 0; if (g_volume > 100) g_volume = 100; audio_volume(g_volume / 100.f); break;
+    case M_VOL: g_volume += 10 * d; if (g_volume < 0) g_volume = 0; if (g_volume > 100) g_volume = 100; sync_volume(); break;
     case M_FPS: g_fps_on = !g_fps_on; break;
     case M_TELA: g_ws = !g_ws; g_ws_atual = gsgl_cfg_wide = g_ws; break;
     case M_FS: tela_cheia(g_wnd, !g_fs); break;
@@ -3017,7 +3111,12 @@ static void txt_1252(const char* in, char* out, int n)
 }
 static void menu_abre(int on)
 {
-    if (!on) gun_step = gun_from_options = 0;
+    if (!on) {
+        gun_step = gun_from_options = 0;
+        g_menu_toques_ant=g_mb_esq_toques;
+        g_mouse_trava=g_mb_esq || g_mb_dir || g_mb_meio || g_mb_lado;
+        journal_hover=0;
+    }
     g_menu = on;
     if (g_lightgun && on) poll_lightgun(0);
     if (on) { g_menu_sel = g_menu_sel < 0 || g_menu_sel >= M_N ? 0 : g_menu_sel; prende_mouse(0); }
@@ -3112,6 +3211,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     if (m == WM_MENU_APLICA)
     {
+        if (wp==4 && g_imgui_ok) { journal_open(); menu_abre(1); }
         if (wp == 3) { imgui_pede_sair(1); menu_abre(1); }   // QUIT GAME in a game menu: the F1 menu with the quit box
         if (wp == 1) { tela_cheia(h, (int)lp); salva_config(); }
         else if (wp == 2) menu_abre(0);
@@ -3184,6 +3284,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     if (!g_menu && tecla_down && !(lp & (1L << 30)))
     {
+        if (wp=='J' && g_imgui_ok && titulo_nativo() && g_titulo_estado==20) {journal_open();menu_abre(1);return 0;}
         if (wp == 'O' && titulo_nativo() && g_titulo_estado == 17 && g_titulo_pronto)
         {
             __atomic_store_n(&g_titulo_cmd, TITULO_OPTIONS << 8, __ATOMIC_RELEASE);
@@ -3288,11 +3389,16 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_ACTIVATE:
     {   // back in the window: the mouse is captured again, unless the pointer is up (F1 or a game menu)
         const int ativa = LOWORD(wp) != WA_INACTIVE && !HIWORD(wp);
+        if(mute_background) audio_volume(ativa?g_volume/100.f:0.f);
+        g_menu_toques_ant=g_mb_esq_toques;
+        journal_hover=0;
         prende_mouse(ativa && !ponteiro_proprio());
         if (ativa && ponteiro_proprio()) cursor_os(0);
         break;
     }
     case WM_KILLFOCUS:
+        g_menu_toques_ant=g_mb_esq_toques;
+        journal_hover=0;g_confirmou_t=0;
         g_pad_needs_release = 1;
         if (g_lightgun) poll_lightgun(0);
         prende_mouse(0); cursor_os(1); g_mb_esq = g_mb_dir = g_mb_meio = g_mb_lado = 0;
@@ -3301,6 +3407,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_MOUSEMOVE: if (g_menu_cursor) InvalidateRect(h, 0, FALSE); break;   // the pointer follows the mouse between game frames
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(cursor_some() ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
     case WM_SIZE: case WM_MOVE:
+        g_menu_toques_ant=g_mb_esq_toques;
+        journal_hover=0;
+        g_confirmou_t=0;
         if (m == WM_SIZE && g_wnd_saida && LOWORD(lp) && HIWORD(lp)) SetWindowPos(g_wnd_saida, 0, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER | SWP_NOACTIVATE);
         if (g_mouse_preso) { prende_mouse(0); prende_mouse(1); }
         break;
@@ -3729,6 +3838,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     g_ws_atual = gsgl_cfg_wide = g_ws;
     _putenv(g_ws ? "RDA_WIDESCREEN=1" : "RDA_WIDESCREEN=0");
     { extern char g_dump_req_path[512]; snprintf(g_dump_req_path, sizeof g_dump_req_path, "%s\\logs\\abre_mira.gsd", g_root); }   // diagnóstico (mods.c)
+    journal_init(g_root);
     { extern char g_mc_dir[512]; snprintf(g_mc_dir, sizeof g_mc_dir, "%s\\saves\\cartao_slot1", g_root); }   // memory card do slot 1 (mc_hle.c)
     { extern char g_aim_pose_path[512]; snprintf(g_aim_pose_path, sizeof g_aim_pose_path, "%s\\config\\aim_pose.bin", g_root); }   // pose de mira guardada (shoulder.inc)
     { extern void (*gsgl_ao_ler_misturado)(void); if (getenv("RDA_AUTO_GSDUMP")) gsgl_ao_ler_misturado = grava_glitch_auto; }   // diagnóstico do glitch (gsgl)
@@ -3816,7 +3926,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (teste_fundo) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
     { RAWINPUTDEVICE rid = { 1, 2, 0, g_wnd }; RegisterRawInputDevices(&rid, 1, sizeof rid); }   // mouse bruto (sem aceleração do Windows)
     if (GetForegroundWindow() == g_wnd) prende_mouse(1);
-    audio_volume(g_volume / 100.f); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f);
+    sync_volume(); audio_volumes_grupos(g_vol_musica / 100.f, g_vol_efeitos / 100.f);
     if (g_fs == 2) { g_fs = 0; tela_cheia(g_wnd, 1); }   // tela_cheia=1 no rda.ini
     gl_init(g_wnd);
     if (g_imgui_ok) imgui_f1_inicia_prefs(g_root, g_vk_menu_port, g_tecla_nome[11]);
@@ -3921,6 +4031,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         }
     }
 out:
+    journal_finish();
     if (xi) FreeLibrary(xi);
     if (g_dx_output == 12) dx12_shutdown();
     if (g_dx_output == 11) dx11_shutdown();

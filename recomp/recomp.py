@@ -493,6 +493,8 @@ def main():
                 body += ['    ' + l for l in lines]
             else:
                 body.append('    EE_TRACE(0x%08X); NATIVO_GANCHO(0x%08X); ABI_ENTER(0x%08X);' % (a, a, a))
+                if a == 0x0020FEFC:  # first transition into the enemy death handler
+                    body.append('    extern void journal_death(uint32_t); journal_death(c->r[4].uw);')
                 if a == 0x00238388:  # SLUS-20669 shot consumption, preserves the success return
                     body.append('    if (mod_keep_ammo(c)) { ABI_EXIT; return; }')
                 if a == 0x00210008:  # CActorEnemy::onMove: dev mode freezes enemies (mods.c mod_pula)

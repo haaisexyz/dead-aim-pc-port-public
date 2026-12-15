@@ -65,11 +65,18 @@ enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3, TITULO_OPTIONS = 6
 extern volatile int g_titulo_estado, g_titulo_pronto, g_titulo_cursor, g_titulo_min, g_titulo_max, g_titulo_cmd;
 extern int g_titulo_options_mouse;
 int titulo_nativo(void);                          // 1 while the port draws the title's menu (the game's text hidden)
+extern volatile int journal_hover;
+extern unsigned long long pointer_debug_sample;
 void imgui_titulo(int W, int H, float ix, float iy, float iw, float ih);   // over the game image (window pixels)
 // where the entries sit, in game-screen coordinates (640x480): the same spots as the game's text
+#define TITLE_JOURNAL 3
+#define TITLE_Y(i) (TITULO_MENU_Y0+(i)*TITULO_MENU_DY)
+static inline float menu_y(float client_y,float top,float height,float lines){
+    return (client_y-top)*lines/height;
+}
 #define TITULO_MENU_X 320.0f
-#define TITULO_MENU_Y0 330.0f                     // LOAD GAME, then every TITULO_MENU_DY
-#define TITULO_MENU_DY 40.0f
+#define TITULO_MENU_Y0 324.0f                     // LOAD GAME, then every TITULO_MENU_DY
+#define TITULO_MENU_DY 34.0f
 #define TITULO_OPTIONS_Y 407.0f
 #define TITULO_DIF_Y 366.0f                       // EASY / NORMAL / HARD, centred on TITULO_DIF_X0 + i * TITULO_DIF_DX
 #define TITULO_DIF_X0 220.0f
@@ -101,15 +108,27 @@ void imgui_carga(int W, int H, float ix, float iy, float iw, float ih);
 #define CARGA_BOTAO_Y 404.0f
 #define CARGA_BOTAO_W 32.0f
 #define CARGA_BOTAO_H 12.0f
+typedef struct { float x0,y0,x1,y1; } MenuBox;
+static inline int menu_contains(MenuBox b,float x,float y) {
+    return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1;
+}
+static inline MenuBox menu_row(float x0,float x1,float center,float stride) {
+    float half=stride*.5f-2;
+    MenuBox b={x0,center-half,x1,center+half};
+    return b;
+}
+static inline MenuBox menu_answer(int yes,float y) {
+    float x=yes?CARGA_SIM_X:CARGA_NAO_X;
+    MenuBox b={x-CARGA_BOTAO_W,y-CARGA_BOTAO_H,x+CARGA_BOTAO_W,y+CARGA_BOTAO_H};
+    return b;
+}
+static inline int menu_answer_at(float x,float y,float center,int yes,int no) {
+    return menu_contains(menu_answer(1,center),x,y)?yes:
+           menu_contains(menu_answer(0,center),x,y)?no:-1;
+}
 static inline int carga_item_em(int prompt, float gx, float gy)
 {   // a slot (0..6) or YES (0x11) / NO (0x10) under the point; -1 none
-    if (prompt) {
-        if (gy >= CARGA_BOTAO_Y - CARGA_BOTAO_H && gy <= CARGA_BOTAO_Y + CARGA_BOTAO_H) {
-            if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 0x11;
-            if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 0x10;
-        }
-        return -1;
-    }
+    if (prompt) return menu_answer_at(gx,gy,CARGA_BOTAO_Y,0x11,0x10);
     if (gx < CARGA_X0 || gx > CARGA_X1 || gy < CARGA_Y0 || gy >= CARGA_Y0 + 7 * CARGA_DY) return -1;
     return (int)((gy - CARGA_Y0) / CARGA_DY);
 }
@@ -132,10 +151,7 @@ void imgui_cartao(int W, int H, float ix, float iy, float iw, float ih);
 #define CARTAO_BOTAO_Y 302.0f                     // YES / NO: centres CARGA_SIM_X / CARGA_NAO_X, half sizes CARGA_BOTAO_W / H
 static inline int cartao_em(float gx, float gy)
 {   // 1 YES, 0 NO under the point, -1 none
-    if (gy < CARTAO_BOTAO_Y - CARGA_BOTAO_H || gy > CARTAO_BOTAO_Y + CARGA_BOTAO_H) return -1;
-    if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 1;
-    if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 0;
-    return -1;
+    return menu_answer_at(gx,gy,CARTAO_BOTAO_Y,1,0);
 }
 // OPTION (mods.c opt_*): entry ids in screen order, the chosen id, the three values; pointer commands
 enum { OPT_ESQ = 4, OPT_DIR = 5 };
@@ -223,27 +239,36 @@ static inline void vista_seta_pos(int mapa, int dir, float* x, float* y)
     *x = dir == VISTA_ESQ ? x0 : dir == VISTA_DIR ? x1 : (MV_X0 + MV_X1) * 0.5f;
     *y = dir == VISTA_CIMA ? MV_Y0 - 18 : dir == VISTA_BAIXO ? MV_Y1 + 18 : ym;
 }
+static const MenuBox viewer_back={556,8,628,30};
+static inline MenuBox viewer_arrow(int map,int direction){
+    float x,y;vista_seta_pos(map,direction,&x,&y);
+    MenuBox b={x-16,y-16,x+16,y+16};
+    return b;
+}
 static inline int vista_em(float gx, float gy, int mapa)
 {   // VISTA_* under the pointer on the map / reader screen
-    if (gx >= 556 && gx <= 628 && gy >= 8 && gy <= 30) return VISTA_VOLTA;
+    if (menu_contains(viewer_back,gx,gy)) return VISTA_VOLTA;
     for (int d = VISTA_ESQ; d <= (mapa ? VISTA_BAIXO : VISTA_DIR); d++)
     {
-        float x, y; vista_seta_pos(mapa, d, &x, &y);
-        if (fabsf(gx - x) <= 18 && fabsf(gy - y) <= 18) return d;
+        if (menu_contains(viewer_arrow(mapa,d),gx,gy)) return d;
     }
     if (mapa ? (gx >= MV_X0 && gx <= MV_X1 && gy >= MV_Y0 && gy <= MV_Y1) : (gx >= 70 && gx <= 570 && gy >= 40 && gy <= 440)) return VISTA_AREA;
     return -1;
 }
-static inline int inv_item_em(float gx, float gy)
-{   // (0 << 8) | Menu Select entry, (column 1..3 << 8) | row 0..2, or -1
-    if (gx >= INV_MENU_X0 && gx <= INV_MENU_X1 && gy >= INV_MENU_Y0 && gy < INV_MENU_Y0 + 5 * INV_MENU_DY)
-        return (int)((gy - INV_MENU_Y0) / INV_MENU_DY);
-    for (int c = 0; c < 3; c++)
-        if (gx >= inv_col_x0[c] && gx <= inv_col_x1[c] && gy >= INV_LINHA_Y0 && gy < INV_COL_Y1)
-        {
-            const int r = (int)((gy - INV_LINHA_Y0) / INV_LINHA_DY);
-            if (r >= 0 && r < 3) return (c + 1) << 8 | r;
-        }
+static inline MenuBox inventory_row(int row){
+    return menu_row(INV_MENU_X0,INV_MENU_X1,INV_MENU_Y0+INV_MENU_DY*(row+.5f),INV_MENU_DY);
+}
+static inline MenuBox inventory_cell(int col,int row){
+    float y=INV_LINHA_Y0+INV_LINHA_DY*row;
+    // Adjacent frames used to overlap by one logical pixel.
+    MenuBox b={inv_col_x0[col]+2,y+2,inv_col_x1[col]-2,
+        fminf(y+INV_LINHA_H-2,fminf(INV_COL_Y1-2,y+INV_LINHA_DY+2))};
+    return b;
+}
+static inline int inv_item_em(float x,float y){
+    for(int i=0;i<5;i++) if(menu_contains(inventory_row(i),x,y))return i;
+    for(int c=0;c<3;c++)for(int r=0;r<3;r++)
+        if(menu_contains(inventory_cell(c,r),x,y))return ((c+1)<<8)|r;
     return -1;
 }
 // GUNCON 2 / CONTROLLER: the button type between two arrows (centres x OPT_TIPO_X -+ OPT_TIPO_DX, y OPT_TIPO_Y) and the
@@ -255,12 +280,15 @@ static inline int inv_item_em(float gx, float gy)
 #define OPT_VOLTA_Y 448.0f
 #define OPT_VOLTA_W 44.0f
 #define OPT_VOLTA_H 11.0f
+static inline MenuBox option_arrow(int direction){
+    float cx=OPT_TIPO_X+direction*OPT_TIPO_DX;
+    MenuBox b={cx-14,OPT_TIPO_Y-11,cx+14,OPT_TIPO_Y+11};
+    return b;
+}
 static inline int opt_sub_em(float gx, float gy)
 {   // -1 left arrow, 1 right arrow, 2 BACK, 0 nothing
-    if (gy >= OPT_TIPO_Y - 14 && gy <= OPT_TIPO_Y + 14) {
-        if (gx >= OPT_TIPO_X - OPT_TIPO_DX - 22 && gx <= OPT_TIPO_X - OPT_TIPO_DX + 22) return -1;
-        if (gx >= OPT_TIPO_X + OPT_TIPO_DX - 22 && gx <= OPT_TIPO_X + OPT_TIPO_DX + 22) return 1;
-    }
+    if(menu_contains(option_arrow(-1),gx,gy))return -1;
+    if(menu_contains(option_arrow(1),gx,gy))return 1;
     if (gx >= OPT_VOLTA_X - OPT_VOLTA_W && gx <= OPT_VOLTA_X + OPT_VOLTA_W && gy >= OPT_VOLTA_Y - OPT_VOLTA_H && gy <= OPT_VOLTA_Y + OPT_VOLTA_H) return 2;
     return 0;
 }
@@ -301,10 +329,7 @@ extern volatile int g_opt_perg;                   // 0 YES / 1 NO chosen
 #define OPT_PERG_BOTAO_Y 270.0f
 static inline int opt_perg_em(float gx, float gy)
 {   // 0 YES, 1 NO under the point, -1 none
-    if (gy < OPT_PERG_BOTAO_Y - CARGA_BOTAO_H || gy > OPT_PERG_BOTAO_Y + CARGA_BOTAO_H) return -1;
-    if (gx >= CARGA_SIM_X - CARGA_BOTAO_W && gx <= CARGA_SIM_X + CARGA_BOTAO_W) return 0;
-    if (gx >= CARGA_NAO_X - CARGA_BOTAO_W && gx <= CARGA_NAO_X + CARGA_BOTAO_W) return 1;
-    return -1;
+    return menu_answer_at(gx,gy,OPT_PERG_BOTAO_Y,0,1);
 }
 static inline int opt_item_em(float gx, float gy, int* parte)
 {   // the id of the entry under the point (-1 none); *parte: -1 the left arrow, 1 the right one, 0 elsewhere
@@ -312,7 +337,7 @@ static inline int opt_item_em(float gx, float gy, int* parte)
     if (gx < OPT_X0 || gx > OPT_X1) return -1;
     for (int i = 0; i < g_opt_n && i < 16; i++) {
         const int id = g_opt_ids[i]; const float y = opt_linha_y(i, id);
-        if (gy >= y - OPT_DY * 0.5f && gy < y + OPT_DY * 0.5f) {
+        if (menu_contains(menu_row(OPT_X0,OPT_X1,y,OPT_DY),gx,gy)) {
             if (parte && opt_tem_valor(id)) {
                 if (gx >= OPT_X1 - OPT_SETA_W) *parte = 1;
                 else if (gx >= OPT_X1 - 150.0f && gx < OPT_X1 - 150.0f + OPT_SETA_W) *parte = -1;
@@ -322,16 +347,19 @@ static inline int opt_item_em(float gx, float gy, int* parte)
     }
     return -1;
 }
+typedef struct {float x,y,hw,hh;} TitleRect;
+static inline TitleRect title_rect(int state,int i){
+    TitleRect row={TITULO_MENU_X,TITLE_Y(i),110,TITULO_MENU_DY*.4f};
+    TitleRect difficulty={TITULO_DIF_X0+i*TITULO_DIF_DX,TITULO_DIF_Y,TITULO_DIF_DX*.5f,16};
+    return state==20?row:difficulty;
+}
 static inline int titulo_item_em(int estado, float gx, float gy)
 {
     if (estado == 17 && fabsf(gx - 320.0f) <= 80 && fabsf(gy - TITULO_OPTIONS_Y) <= 15)
         return OPT_KEYBINDS_ID;
-    if (estado == 20) {
-        for (int i = 0; i < 3; i++) { const float y = TITULO_MENU_Y0 + i * TITULO_MENU_DY;
-            if (gy >= y - TITULO_MENU_DY * 0.5f && gy < y + TITULO_MENU_DY * 0.5f && gx >= TITULO_MENU_X - 110 && gx <= TITULO_MENU_X + 110) return i; }
-    } else if (estado == 22) {
-        for (int i = 0; i < 3; i++) { const float x = TITULO_DIF_X0 + i * TITULO_DIF_DX;
-            if (gx >= x - TITULO_DIF_DX * 0.5f && gx < x + TITULO_DIF_DX * 0.5f && gy >= TITULO_DIF_Y - 24 && gy <= TITULO_DIF_Y + 24) return i; }
+    for(int i=0;i<(estado==20?4:estado==22?3:0);i++){
+        TitleRect r=title_rect(estado,i);
+        if(gx>=r.x-r.hw && gx<r.x+r.hw && gy>=r.y-r.hh && gy<r.y+r.hh)return i;
     }
     return -1;
 }

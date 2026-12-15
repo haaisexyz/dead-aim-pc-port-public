@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.1.0)**
+**[English](#english) · [Português](#português) · [Version 1.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.2.0)**
 
-> **✅ VERSION 1.1 — COSTUMES AND LIGHT GUN CALIBRATION**
+> **✅ VERSION 1.2 — 38 ACHIEVEMENTS AND CAMPAIGN TRACKING**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.1 — ROUPAS E CALIBRAÇÃO DE LIGHT GUNS**
+> **✅ VERSÃO 1.2 — 38 CONQUISTAS E ESTATÍSTICAS DE CAMPANHA**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.1
+### Installing version 1.2
 
-1. Download [**DeadAimPort-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0/DeadAimPort-1.1.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0/DeadAimPort-1.2.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,17 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.2
+
+- **38 local achievements.** Open Achievements from the title screen or F1 to filter goals, check progress and see unlock dates and lifetime stats. Notifications queue during play. Cheats and developer mode disable new unlocks for the session.
+- **Campaign tracking.** Each save slot keeps its own challenge history. Enable the campaign timer in F1 → Achievements to show elapsed time at the bottom left. The port keeps four rotating memory card backups.
+- **Menus and controls.** Fixed pointer alignment, title and difficulty selection, rapid clicks and stale clicks after moving or resizing the window. Adjust horizontal and vertical mouse sensitivity separately, invert horizontal movement or tune the XInput deadzone.
+- **HUD and audio.** Change modern HUD size and opacity, mute audio in the background and reset audio, input or HUD settings independently.
+- **ReShade shortcut.** After preparing the game, select ReShade in the launcher and choose the installer from [reshade.me](https://reshade.me/). The launcher selects the game executable and DXGI. ReShade is optional and downloaded separately.
+- **Performance and diagnostics.** F1 → Achievements now offers a graph of the last 96 frame intervals, highlighting those over 33.33 ms. Small textures reuse decoding memory. Added developer diagnostics and fixed incremental builds that could retain outdated menus.
+
+**Testing limits.** Some campaign challenges still need full playthrough testing. Local measurements averaged about 60 FPS, with longer delays in the slowest frames than the baseline. No overall FPS gain was confirmed.
 
 ### What's new in version 1.1
 
@@ -181,9 +192,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.1
+### Instalação da versão 1.2
 
-1. Baixe [**DeadAimPort-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0/DeadAimPort-1.1.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0/DeadAimPort-1.2.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -207,6 +218,17 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.2
+
+- **38 conquistas locais.** Abra Achievements no menu principal ou pelo F1 para filtrar objetivos, acompanhar o progresso e consultar datas e estatísticas gerais. As notificações aparecem em sequência. Cheats e modo de desenvolvimento bloqueiam novos desbloqueios na sessão.
+- **Campanha.** Cada slot mantém seu próprio histórico de desafios. Ative o cronômetro em F1 → Achievements para acompanhar o tempo no canto inferior esquerdo. O port mantém quatro backups rotativos do cartão de memória.
+- **Menus e controles.** Corrigimos o alinhamento do ponteiro, a seleção no título e na dificuldade, os cliques rápidos e os cliques pendentes após mover ou redimensionar a janela. Agora você pode ajustar a sensibilidade do mouse por eixo, inverter o movimento horizontal e configurar a zona morta do XInput.
+- **HUD e áudio.** Ajuste o tamanho e a opacidade do HUD moderno, silencie o jogo em segundo plano e restaure os padrões de áudio, controles ou HUD separadamente.
+- **Atalho do ReShade.** Depois de preparar o jogo, selecione ReShade no launcher e escolha o instalador obtido em [reshade.me](https://reshade.me/). O launcher seleciona o executável do jogo e o DXGI. O ReShade é opcional e baixado à parte.
+- **Desempenho e diagnóstico.** Em F1 → Achievements, o gráfico mostra os últimos 96 intervalos entre quadros e destaca os que passam de 33,33 ms. A decodificação de texturas pequenas reaproveita memória. Ampliamos o diagnóstico para desenvolvedores e corrigimos a recompilação que podia manter menus desatualizados.
+
+**Limites dos testes.** Alguns desafios ainda precisam de validação em uma campanha completa. A média local ficou perto de 60 FPS, com atrasos maiores nos quadros mais lentos em relação à referência. Os testes não confirmaram ganho geral de FPS.
 
 ### Novidades da versão 1.1
 

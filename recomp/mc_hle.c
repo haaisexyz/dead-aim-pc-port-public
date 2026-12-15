@@ -24,6 +24,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include "card_backup.h"
+#include "campaign_io.inc"
 #define mc_mkdir(p) _mkdir(p)
 #else
 #include <dirent.h>
@@ -195,6 +197,10 @@ static int mc_abre(const char* nome, uint32_t modo)
         char pai[1100]; snprintf(pai, sizeof pai, "%s", host); char* b = strrchr(pai, '/');
         if (b && b > pai + strlen(g_mc_dir) && !mc_e_pasta((*b = 0, pai))) return MC_NOENTRY;
     }
+#ifdef _WIN32
+    if(existe && escrever && !mc_backup_before_change(g_mc_dir,norm,host))
+        LOG("[card] pre-write backup failed, continuing original save (error %lu)\n",GetLastError());
+#endif
     FILE* f = NULL;
     if (!existe) f = fopen(host, "w+b");
     else if (escrever) { f = fopen(host, (modo & 0x400) ? "w+b" : "r+b"); }
@@ -217,6 +223,10 @@ static int mc_apaga(const char* nome)
         return rmdir(host) == 0 ? 0 : MC_NOTEMPTY;
 #endif
     }
+#ifdef _WIN32
+    if(!mc_backup_before_change(g_mc_dir,norm,host))
+        LOG("[card] pre-delete backup failed (error %lu)\n",GetLastError());
+#endif
     return remove(host) == 0 ? 0 : MC_DENIED;
 }
 

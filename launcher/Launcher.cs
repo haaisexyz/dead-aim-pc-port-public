@@ -41,9 +41,9 @@ using System.Xml;
 [assembly: System.Reflection.AssemblyCompany("haaisexyz")]
 [assembly: System.Reflection.AssemblyProduct("Resident Evil: Dead Aim PC port")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License, haaisexyz")]
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.1.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.2.0")]
 
 static class Program
 {
@@ -658,7 +658,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "1.1.0";
+    const string Version = "1.2.0";
 #endif
     float k = 1f;
 
@@ -1256,6 +1256,33 @@ class LauncherForm : Form
         }
     }
 
+    void SetupReShade()
+    {
+        if (checking || preparing || Updating) return;
+        if (!File.Exists(GameExe))
+        {
+            MessageBox.Show(this, "Prepare the game first, then select ReShade again.", "ReShade");
+            return;
+        }
+        using (var picker = new OpenFileDialog())
+        {
+            picker.Title = "Install ReShade for rda_jogo.exe (DirectX) — select the installer from reshade.me";
+            picker.Filter = "ReShade Setup|ReShade_Setup*.exe";
+            picker.RestoreDirectory = true;
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                // Both renderers present via DXGI. OpenGL only renders off-screen.
+                Process.Start(new ProcessStartInfo(picker.FileName, "\"" + GameExe + "\" --api dxgi")
+                {
+                    WorkingDirectory = System.IO.Path.GetDirectoryName(picker.FileName),
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception e) { MessageBox.Show(this, e.Message, "Could not start ReShade Setup"); }
+        }
+    }
+
     void Launch()
     {
         string exe = System.IO.Path.Combine(root, "bin", "rda_jogo.exe");
@@ -1304,6 +1331,7 @@ class LauncherForm : Form
             case "classic": classicMode = !classicMode; Save(); break;
             case "dx12": dx12Output = true; Save(); break;
             case "dx11": dx12Output = false; Save(); break;
+            case "reshade": SetupReShade(); break;
             case "outputsharp": outputSharpen = !outputSharpen; Save(); break;
             case "update": StartUpdate(); break;
             case "updnotes": if (update != null) OpenUrl(update.Url); break;
@@ -1601,6 +1629,8 @@ class LauncherForm : Form
         Check(g, "classic", "Classic mode (PS2)", classicMode, x + cw * 2, py + 24);
         Check(g, "outputsharp", "Output sharpening", outputSharpen, x + cw, py + 24);
         using (var f = F(Label, 11)) using (var b = new SolidBrush(InkSoft)) Spaced(g, "RENDERER", f, b, x, py + 51, 1.8f);
+        if (!checking && !preparing && !Updating)
+            TextLink(g, "reshade", "ReShade", x + 104, py + 48, false);
         Radio(g, "dx12", "Direct3D 12", dx12Output, x + cw, py + 48);
         Radio(g, "dx11", "Direct3D 11", !dx12Output, x + cw * 2, py + 48);
     }
