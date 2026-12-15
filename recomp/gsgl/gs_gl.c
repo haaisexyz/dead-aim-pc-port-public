@@ -15,6 +15,10 @@
 #include "native.h"
 #include "textures.h"
 #include "hdpack.h"
+#define XXH_INLINE_ALL
+#include <xxhash.h>
+#include "costumes.h"
+#include "costumes_render.h"
 #include "host/prof.h"
 #include "stream.h"
 #include "ps2_platform.h"
@@ -137,10 +141,7 @@ static uint64_t page_hash_get(uint32_t p)
 {
     if (!page_hash_init) { memset(page_dirty, 1, sizeof(page_dirty)); page_hash_init = 1; }
     if (page_dirty[p]) {
-        const uint64_t* w = (const uint64_t*)(gs_mem + (size_t)p * 8192);
-        uint64_t h = 0x9E3779B97F4A7C15ull ^ p;
-        for (int i = 0; i < 1024; i++) { h ^= w[i]; h *= 0x100000001B3ull; h ^= h >> 29; }
-        page_hash[p] = h;
+        page_hash[p] = XXH3_64bits(gs_mem + (size_t)p * 8192, 8192);
         page_dirty[p] = 0;
     }
     return page_hash[p];
@@ -896,7 +897,7 @@ typedef struct {
     GLuint tex;
     uint32_t fbp, fbw, psm;
     int y0, y1, z;
-    uint64_t revision, last_use;
+    uint64_t revision, last_use, content;
     int w, h;   /* the texture's size (reused for the next upload of the same size) */
 } ReloadImage;
 static ReloadImage reload_images[RELOAD_SLOTS];
@@ -1063,17 +1064,28 @@ static void rt_load_rows_0(RenderTarget* rt, int y0, int y1)
     int w = rt->vw - 2 * g_margin_x, h = y1 - y0;
     const size_t pixels = (size_t)w * h;
     ReloadImage* image = NULL;
-    uint64_t revision = 0;
+    uint64_t revision = 0, content = 0;
     tmp = 0;
     if (pixels <= RELOAD_MAX_BYTES / 8 && gs_memp == gs_mem && !gs.xfer_active) {
         revision = rows_revision(rt, y0, y1);
+        /* Repeated uploads into the same pages invalidate the write generation
+           even when the bytes are identical. Hash complete GS page rows, only
+           for full-width, non-wrapping targets. Keep generation checks elsewhere. */
+        unsigned ph = psm_is16(rt->psm) ? 64 : 32;
+        unsigned first = rt->fbp + (y0 / ph) * rt->fbw;
+        unsigned end = rt->fbp + ((y1-1) / ph + 1) * rt->fbw;
+        const int can_hash = w == rt->fbw * 64 && end <= 512 && first < end;
         image = &reload_images[0];
         for (int i = 0; i < RELOAD_SLOTS; i++) {
             ReloadImage* slot = &reload_images[i];
             if (slot->tex && slot->fbp == rt->fbp && slot->fbw == rt->fbw && slot->psm == rt->psm &&
                 slot->y0 == y0 && slot->y1 == y1) {
                 image = slot;
-                if (slot->revision == revision) {
+                if (slot->revision != revision && can_hash)
+                    content = XXH3_64bits(gs_mem + first * 8192u, (end-first) * 8192u);
+                if (slot->w == w && slot->h == h &&
+                    (slot->revision == revision || (content && slot->content == content))) {
+                    slot->revision = revision;
                     tmp = slot->tex;
                     stat_reload_hits++;
                     if (rows_want_z) rows_z = slot->z;
@@ -1082,6 +1094,8 @@ static void rt_load_rows_0(RenderTarget* rt, int y0, int y1)
             }
             if (slot->last_use < image->last_use) image = slot;
         }
+        if (!tmp && !content && can_hash)
+            content = XXH3_64bits(gs_mem + first * 8192u, (end-first) * 8192u);
     }
     if (!tmp) {
         if (!tab) {
@@ -1145,7 +1159,7 @@ static void rt_load_rows_0(RenderTarget* rt, int y0, int y1)
         }
         if (image) {
             if (image->tex && image->tex != tmp) { if (antiga) glDeleteTextures(1, &image->tex); else tex_pool_put(image->tex, image->w, image->h); }
-            *image = (ReloadImage){tmp, rt->fbp, rt->fbw, rt->psm, y0, y1, rows_want_z ? rows_z : y1, revision, 0, w, h};
+            *image = (ReloadImage){tmp, rt->fbp, rt->fbw, rt->psm, y0, y1, rows_want_z ? rows_z : y1, revision, 0, content, w, h};
         }
     }
     if (image) image->last_use = ++reload_use;
@@ -1523,6 +1537,8 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     uint32_t w = 1u << (tw > 10 ? 10 : tw), h = 1u << (th > 10 ? 10 : th);
     uint32_t tbp = tex0 & 0x3FFF, psm = (tex0 >> 20) & 0x3F;
     uint64_t key = tex0 & 0x1FFFFFFFFFFFFFull; /* TBP0..CSA; CLD excluded */
+    unsigned outfits = costume_selection();
+    key |= (uint64_t)outfits << 62;
     uint32_t ch = clut_hash(tex0);
     uint32_t page0 = tbp / 32, page1 = gs_pixel_addr(psm, tbp, (tex0 >> 14) & 0x3F, w - 1, h - 1) / ((psm == PSMT4) ? 2 : 1) / 8192 + 1;
     TexEntry* e = NULL;
@@ -1565,7 +1581,8 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     {
         uint32_t* px = malloc(w * h * 4);
         stat_decodes++; stat_decode_px += w * h;
-        { long long td = gq_t0(); gs_decode_texture(tex0, texa, w, h, px); gq_acc(3, td); }   /* (k3: also the decode of a cache miss) */
+        int dressed;
+        { long long td = gq_t0(); gs_decode_texture(tex0, texa, w, h, px); dressed = costume_apply(px,w,h,outfits); gq_acc(3, td); }   /* (k3: also the decode of a cache miss) */
         {
             static const char* dd; static int chk, ndump;
             if (!chk++) dd = SDL_getenv("RECVX_DUMP_TEX");
@@ -1587,8 +1604,9 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px);
         }
+        if (dressed) hdpack_forget(e->tex);
+        else hdpack_note(e->tex, tex0, texa, 0, tw <= 10 && th <= 10 ? px : NULL);
         free(px);
-        hdpack_note(e->tex, tex0, texa, 0);   /* (only native textures carry tags) */
     }
     gq_acc(1, tq);
     e->used = 1; e->tex0_key = key; e->texa = texa; e->clut_hash = ch; e->page0 = page0; e->page1 = page1;
@@ -4454,8 +4472,8 @@ uint64_t gs_present(const struct Frame* cur, float t)
 }
 
 /* The world stops near GS x=4 and x=636, leaving the backdrop exposed in TV overscan.
-   Reflect the adjacent scene pixels into those strips so the visible world, HUD and
-   aiming coordinates stay at their original positions. 2D screens use the full source. */
+   Expand only the outer 60 GS columns in forward order. The central 520
+   columns stay pixel aligned. Menus and movies use the full source. */
 static int scanout_edge(int w, int scale)
 {
     return final_world && !g_margin_x && w == 640 ? 5 * scale : 0;
@@ -4477,10 +4495,11 @@ static void blit_scanout(GLuint source, GLuint dest, int x0, int y0, int w, int 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, source);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dest);
     glDisable(GL_SCISSOR_TEST);
-    glBlitFramebuffer(x0 + edge, y0, x0 + w - edge, y0 + h, edge, 0, w - edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    const int band = edge * 12;
+    glBlitFramebuffer(x0 + band, y0, x0 + w - band, y0 + h, band, 0, w - band, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     if (edge) {
-        glBlitFramebuffer(x0 + 2 * edge, y0, x0 + edge, y0 + h, 0, 0, edge, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBlitFramebuffer(x0 + w - edge, y0, x0 + w - 2 * edge, y0 + h, w - edge, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBlitFramebuffer(x0 + edge, y0, x0 + band, y0 + h, 0, 0, band, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        glBlitFramebuffer(x0 + w - band, y0, x0 + w - edge, y0 + h, w - band, 0, w, h, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -4502,16 +4521,23 @@ int gsgl_le_final(uint32_t* out, int W, int H, int bgra)
     glReadPixels(x0, y0, W * s, H * s, bgra ? 0x80E1 /* GL_BGRA */ : GL_RGBA, GL_UNSIGNED_BYTE, out);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
     const int edge = scanout_edge(W, s), width = W * s;
-    if (edge) {
-        for (int y = 0; y < H * s; ++y) {
-            uint32_t* row = out + (size_t)y * width;
-            for (int x = 0; x < edge; ++x) {
-                row[x] = row[2 * edge - 1 - x];
-                row[width - 1 - x] = row[width - 2 * edge + x];
+    /* Readback uses the same linear sampling at pixel centres as the blit.
+       Walk inward so neither side overwrites a source pixel still needed. */
+    for (int y = 0; y < H * s; ++y) {
+        uint32_t* row = out + (size_t)y * width;
+        for (int x = 0; x < edge * 12; ++x) {
+            const int u = edge * 24 + x * 22 - 1, i = u / 24, f = u % 24;
+            for (int side = 0; side < 2; ++side) {
+                const int j = side ? width-1-i : i;
+                const uint32_t a = row[j], b = row[j + (side ? -1 : 1)];
+                uint32_t color = 0xff000000u;
+                for (int k = 0; k < 24; k += 8)
+                    color |= ((((a>>k)&255)*(24-f) + ((b>>k)&255)*f + 12)/24) << k;
+                row[side ? width-1-x : x] = color;
             }
         }
+        for (int x = edge*12; x < width-edge*12; ++x) row[x] |= 0xff000000u;
     }
-    for (long i = 0, n = (long)W * s * H * s; i < n; i++) out[i] |= 0xFF000000u;
     return s;
 }
 

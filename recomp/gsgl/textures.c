@@ -33,6 +33,7 @@
 #include "gs.h"
 #include "textures.h"
 #include "hdpack.h"
+#include "costumes.h"
 #include "render/gl_loader.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -391,7 +392,7 @@ static uint32_t palette_hash(uint64_t tex0, uint64_t texa)
 
 /* the image from the definition (replayed into scratch GS memory at its own address), the
    palette from the current CLUT buffer */
-static GLuint decode(const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h)
+static GLuint decode(unsigned outfits, int* dressed, const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h)
 {
     uint32_t tw = (tex0 >> 26) & 0xF, th = (tex0 >> 30) & 0xF;
     uint32_t W = 1u << (tw > 10 ? 10 : tw), H = 1u << (th > 10 ? 10 : th);
@@ -402,6 +403,7 @@ static GLuint decode(const Def* d, uint64_t tex0, uint64_t texa, int* w, int* h)
     run_ops(d, d->clut_end, d->nop, d->tbp, d->cbp);
     gs_decode_texture((tex0 & ~0x3FFFull) | d->tbp, texa, W, H, px);
     gs_mem_scratch_end();
+    *dressed = costume_apply(px,W,H,outfits);
     glGenTextures(1, &t);
     glBindTexture(GL_TEXTURE_2D, t);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -437,6 +439,9 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
         *out_tex = d->capture; *out_w = d->cw; *out_h = d->ch;
         return 2;
     }
+    const unsigned outfits = costume_selection();
+    int dressed = 0;
+    key |= (uint64_t)outfits << 62;
     pal = palette_hash(tex0, texa);
     use_clock++;
     for (int i = 0; i < MAX_NTEX; i++) {
@@ -455,13 +460,13 @@ int ntex_lookup(uint64_t tex0, uint64_t texa, unsigned int* out_tex, int* out_w,
         o->used = 0;
         if (!e) e = o;
     }
-    { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); e->tex = decode(d, tex0, texa, &e->w, &e->h); gq_acc(2, tq); }
+    { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); e->tex = decode(outfits, &dressed, d, tex0, texa, &e->w, &e->h); gq_acc(2, tq); }
     if (!e->tex) return 0;
-    if (hdpack_active()) {   /* the PCSX2 key hashes GS memory as the GS would sample it */
+    if (!dressed && hdpack_active()) {   /* the PCSX2 key hashes GS memory as the GS would sample it */
         uint32_t tw = (tex0 >> 26) & 0xF, th = (tex0 >> 30) & 0xF;
         uint32_t p1 = gs_pixel_addr((int)psm, tbp, (tex0 >> 14) & 0x3F, (1u << (tw > 10 ? 10 : tw)) - 1, (1u << (th > 10 ? 10 : th)) - 1) / (psm == PSMT4 ? 2 : 1) / 8192 + 1;
         ntex_before_access(tbp / 32, p1 > 511 ? 511 : p1);
-        { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); hdpack_note(e->tex, tex0, texa, d->flags); gq_acc(3, tq); }
+        { extern long long gq_t0(void); extern void gq_acc(int, long long); long long tq = gq_t0(); hdpack_note(e->tex, tex0, texa, d->flags, NULL); gq_acc(3, tq); }
     }
     e->used = 1; e->id = a->id; e->key = key; e->texa = texa; e->pal = pal; e->last = use_clock;
     ntex_bytes += (uint64_t)e->w * e->h * 4;

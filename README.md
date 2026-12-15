@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.0](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.0.0)**
+**[English](#english) · [Português](#português) · [Version 1.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.1.0)**
 
-> **✅ VERSION 1.0 — OUT OF ALPHA**
+> **✅ VERSION 1.1 — COSTUMES AND LIGHT GUN CALIBRATION**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.0 — FORA DO ALPHA**
+> **✅ VERSÃO 1.1 — ROUPAS E CALIBRAÇÃO DE LIGHT GUNS**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.0
+### Installing version 1.1
 
-1. Download [**DeadAimPort-1.0.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.0/DeadAimPort-1.0.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0/DeadAimPort-1.1.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,24 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.1
+
+**Light guns and crosshairs** ([#18](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/18))
+
+- With `lightgun=1` in `config/rda.ini`, open **Options → Aim Adjustment** from the title screen or **F1 → Gameplay → Light Gun → Calibrate**. Shoot the upper-left target, then the lower-right one. The port saves the offset and scale for each axis. Press Esc or right-click to cancel. **Reset** removes the correction.
+- Choose **Green**, **Original** (the game's own sight) or **Off** independently of the mouse crosshair. This calibration is for devices that move the Windows pointer. Tested with simulated input. Physical Gun4IR accuracy still needs confirmation.
+
+**Costumes**
+
+- Open **Options → Costumes** at the title screen or **F1 → Costumes**. Choose **Bloodied** for Bruce and **Zombie** for Fongling independently, or keep either character's original look. The choices are saved and apply during gameplay. Pre-rendered movies keep the original outfits.
+
+**Movies, graphics and diagnostics**
+
+- Improved the readability of English movie captions and corrected cue timing. Tests checked 116 timing entries across 21 movies.
+- Fixed mirrored edges during gameplay while keeping the center pixel-aligned. Menus and movies keep the full image.
+- Improved texture cache reuse when identical data is uploaded again. HD texture replacements now respect alternate costumes.
+- **F9** now appends frame-time and audio underrun measurements to `logs/f9.log` so they survive restarts.
 
 ### What's new in version 1.0
 
@@ -163,9 +181,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.0
+### Instalação da versão 1.1
 
-1. Baixe [**DeadAimPort-1.0.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.0.0/DeadAimPort-1.0.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.1.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.1.0/DeadAimPort-1.1.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -189,6 +207,24 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.1
+
+**Light guns e miras** ([#18](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/18))
+
+- Com `lightgun=1` em `config/rda.ini`, abra **Options → Aim Adjustment** no menu principal ou **F1 → Gameplay → Light Gun → Calibrate**. Acerte o alvo superior esquerdo e depois o inferior direito. O port salva o deslocamento e a escala de cada eixo. Esc ou clique direito cancela. **Reset** remove a correção.
+- Escolha **Green** (verde), **Original** (a mira do próprio jogo) ou **Off** (sem mira), sem mudar a configuração do mouse. A calibração é para dispositivos que movem o cursor do Windows. Os testes usaram entradas simuladas. A precisão com uma Gun4IR física ainda precisa de confirmação.
+
+**Roupas**
+
+- Abra **Options → Costumes** no menu principal ou **F1 → Costumes**. Escolha **Bloodied** para Bruce e **Zombie** para Fongling de forma independente ou mantenha o visual original de cada personagem. As escolhas ficam salvas e valem durante a partida. Os filmes pré-renderizados mantêm as roupas originais.
+
+**Filmes, gráficos e diagnóstico**
+
+- Melhoramos a legibilidade das legendas em inglês e corrigimos a sincronização das falas. Os testes verificaram 116 entradas de temporização em 21 filmes.
+- Corrigimos o espelhamento das bordas durante a partida e preservamos o alinhamento dos pixels no centro. Menus e filmes mantêm a imagem inteira.
+- O cache de texturas reaproveita dados idênticos enviados de novo. Os pacotes HD agora respeitam as roupas alternativas.
+- **F9** agora registra o tempo dos quadros e as interrupções na fila de áudio em `logs/f9.log`. O histórico permanece depois de reiniciar o jogo.
 
 ### Novidades da versão 1.0
 

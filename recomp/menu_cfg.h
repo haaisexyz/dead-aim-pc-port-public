@@ -14,6 +14,7 @@ typedef struct
     int *res_dinamica;               // lower the internal resolution while the GPU cannot keep up (gs_gl.c port_drs_fim)
     int *aim_laser;
     int *filmes;                     // movies: 0 original, 1 fill the screen, 2 zoom (win_main.c filme_cheio)
+    int *gun_style, gun_action;
     int *crosshair_style, *crosshair_color, *crosshair_size;
     int *modern_look, *dx_sharpen;   // saída Direct3D: pós-processamento moderno e nitidez
     int *interp;                     // quadros intermediários (acima de 60 FPS)
@@ -266,19 +267,31 @@ static inline int opt_sub_em(float gx, float gy)
 int opt_nativa(void);
 void imgui_opt(int W, int H, float ix, float iy, float iw, float ih);
 #define OPT_Y0 92.0f                              // entry i of the list: centre y OPT_Y0 + i * OPT_DY (EXIT: OPT_SAIR_Y)
-#define OPT_DY 27.0f
+#define OPT_DY (g_titulo_estado == 26 ? 25.0f : 27.0f)
 #define OPT_SAIR_Y 384.0f
 #define OPT_X0 150.0f                             // the rows span x OPT_X0..OPT_X1; the value arrows sit at their right end
 #define OPT_X1 490.0f
 #define OPT_SETA_W 34.0f
 // (EXIT at the bottom; RESTART, in play only, just above it: the two that leave the screen sit apart from the settings)
 // The port's rows after MOVIE CAPTIONS: MASTER VOLUME, MUSIC, SOUND EFFECTS (mods.c opt_vol_teclas; values 0..100)
+#define OPT_GUN_ID 19
 #define OPT_VOL_ID 20
 #define OPT_KEYBINDS_ID 23
+#define OPT_COSTUMES_ID 24
+#define OPT_BRUCE_ID 25
+#define OPT_FONG_ID 26
+#define OPT_COSTUME_BACK 27
+extern unsigned g_costume_toggle;
 extern volatile int g_opt_keybinds_pedido;
 int opt_vol_le(int qual);   // win_main.c: 0 master, 1 music, 2 sound effects
-static inline int opt_tem_valor(int id) { return id == 6 || id == 8 || id == 9 || (id >= OPT_VOL_ID && id < OPT_VOL_ID + 3); }
-static inline float opt_linha_y(int i, int id) { return id == 13 ? OPT_SAIR_Y : id == 12 ? OPT_SAIR_Y - OPT_DY : OPT_Y0 + i * OPT_DY; }
+static inline int opt_tem_valor(int id) { return id == OPT_BRUCE_ID || id == OPT_FONG_ID || id == 6 || id == 8 || id == 9 || (id >= OPT_VOL_ID && id < OPT_VOL_ID + 3); }
+static inline float opt_linha_y(int i, int id)
+{
+    if (id == OPT_BRUCE_ID) return 168.0f;
+    if (id == OPT_FONG_ID) return 205.0f;
+    if (id == OPT_COSTUME_BACK) return 274.0f;
+    return id == 13 ? OPT_SAIR_Y : id == 12 ? OPT_SAIR_Y - OPT_DY : OPT_Y0 + i * OPT_DY;
+}
 // RESTART's question (OPTION screen 6, in play): a box over the list, YES / NO side by side
 extern volatile int g_opt_perg;                   // 0 YES / 1 NO chosen
 #define OPT_PERG_X0 150.0f

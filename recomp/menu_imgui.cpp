@@ -245,6 +245,21 @@ struct F1Layout
     int x = 500, y = 500;   // Position in thousandths of the available travel.
 };
 static F1Layout g_f1;
+static int costume_bruce, costume_fongling;
+#ifndef MENU_TESTE
+extern "C" unsigned rda_costumes;
+#endif
+
+// Add progression checks here when the unlock conditions are defined.
+static bool costume_unlocked(int character) { (void)character; return true; }
+static void apply_costumes()
+{
+#ifndef MENU_TESTE
+    unsigned mask = (costume_unlocked(0) && costume_bruce ? 1u : 0u)
+                  | (costume_unlocked(1) && costume_fongling ? 2u : 0u);
+    __atomic_store_n(&rda_costumes, mask, __ATOMIC_RELAXED);
+#endif
+}
 static bool g_f1_pendente;
 static unsigned g_f1_tecla_launcher = 0x70;
 static char g_f1_nome_launcher[64] = "F1";
@@ -283,6 +298,9 @@ extern "C" void imgui_f1_inicia_prefs(const char* raiz, int tecla_launcher, cons
     snprintf(g_f1_arquivo, sizeof g_f1_arquivo, "%s\\config", raiz);
     CreateDirectoryA(g_f1_arquivo, NULL);
     strcat(g_f1_arquivo, "\\f1.ini");
+    costume_bruce = f1_le("costume_bruce", 0, 1);
+    costume_fongling = f1_le("costume_fongling", 0, 1);
+    apply_costumes();
     g_f1.fonte = f1_le("font", g_f1.fonte, IM_ARRAYSIZE(F1_FONTES) - 1);
     g_f1.largura = f1_le("width", g_f1.largura, IM_ARRAYSIZE(F1_TAMANHOS) - 1);
     g_f1.altura = f1_le("height", g_f1.altura, IM_ARRAYSIZE(F1_TAMANHOS) - 1);
@@ -299,10 +317,10 @@ static void f1_salva_layout()
 #ifndef MENU_TESTE
     if (g_f1_arquivo[0])
     {
-        char valores[160]{};
+        char valores[256]{};
         const int n = snprintf(valores, sizeof valores,
-                               "font=%d\nwidth=%d\nheight=%d\nscale=%d\nshortcut=%d\nx=%d\ny=%d\n",
-                               g_f1.fonte, g_f1.largura, g_f1.altura, g_f1.escala, g_f1.atalho, g_f1.x, g_f1.y);
+                               "font=%d\nwidth=%d\nheight=%d\nscale=%d\nshortcut=%d\nx=%d\ny=%d\ncostume_bruce=%d\ncostume_fongling=%d\n",
+                               g_f1.fonte, g_f1.largura, g_f1.altura, g_f1.escala, g_f1.atalho, g_f1.x, g_f1.y, costume_bruce, costume_fongling);
         for (int i = 0; i < n; ++i)
             if (valores[i] == '\n') valores[i] = '\0';
         if (!WritePrivateProfileSectionA("F1", valores, g_f1_arquivo))
@@ -805,8 +823,8 @@ static void l_teclas(const char* acao, const char* k1, const char* k2 = NULL, co
 
 // ---- categories ----
 static const char* const g_autor_port = "haaisexyz";
-enum { CAT_GAMEPLAY, CAT_INTERFACE, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_CREDITS, CAT_DEV, CAT_N };
-static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Interface", "Graphics", "Display", "Audio", "Controls", "Credits", "Dev" };
+enum { CAT_GAMEPLAY, CAT_INTERFACE, CAT_GRAPHICS, CAT_DISPLAY, CAT_AUDIO, CAT_CONTROLS, CAT_COSTUMES, CAT_CREDITS, CAT_DEV, CAT_N };
+static const char* const g_cat_nome[CAT_N] = { "Gameplay", "Interface", "Graphics", "Display", "Audio", "Controls", "Costumes", "Credits", "Dev" };
 // Dev appears only with dev_cheats=1 in rda.ini.
 static int cat_n(void) { return dev_ativo() ? CAT_N : CAT_N - 1; }
 static const char* const g_cat_desc[CAT_N] = {
@@ -816,6 +834,7 @@ static const char* const g_cat_desc[CAT_N] = {
     "Window mode, aspect ratio, frame pacing and system information.",
     "Sound levels and interface sounds.",
     "Mouse and keyboard. Key bindings are changed in the launcher.",
+    "Choose a costume for each playable character.",
     "Credits for the native PC port and the original game.",
     "Developer tools: weapons, items, player, rooms, story flags and debug views. Only with dev_cheats=1.",
 };
@@ -919,18 +938,32 @@ static void categoria(MenuCfg* c, int cat)
             if (l_chave("Laser sight", "Draws a red laser from the weapon to the point of aim.", c->aim_laser)) c->aplicou(MENU_MIRA);
             ImGui::EndTable();
         }
-        grupo("CROSSHAIR");
-        if (tabela("##cross"))
+        if (c->gun_style)
         {
-            static const char* const styles[] = { "Dynamic", "Cross", "Dot", "Original", "Off" };
-            static const char* const colors[] = { "Green", "White", "Red", "Cyan", "Yellow", "Pink" };
-            static_assert(IM_ARRAYSIZE(styles) == CROSSHAIR_STYLES && IM_ARRAYSIZE(colors) == CROSSHAIR_COLORS, "crosshair lists");
-            l_escolha("Style", "Dynamic opens while moving and closes when you hold still. Original uses the game's own sight.", c->crosshair_style, styles, CROSSHAIR_STYLES);
-            ImGui::BeginDisabled(*c->crosshair_style >= CROSSHAIR_ORIGINAL);
-            if (l_escolha("Color", "Crosshair color.", c->crosshair_color, colors, CROSSHAIR_COLORS)) c->aplicou(MENU_MIRA);
-            if (l_int("Size", "Crosshair size.", c->crosshair_size, 50, 200, "%d%%")) c->aplicou(MENU_MIRA);
-            ImGui::EndDisabled();
-            ImGui::EndTable();
+            grupo("LIGHT GUN");
+            if (tabela("##lightgun"))
+            {
+                static const char* const options[] = {"Green", "Original", "Off"};
+                l_escolha("Crosshair", "Green overlay, game sight or no sight.", c->gun_style, options, 3);
+                if (l_botao("Aim adjustment", "Shoot both targets to correct position and scale.", "Calibrate")) c->gun_action = 1;
+                if (l_botao("Calibration", "Remove the pointer correction.", "Reset")) c->gun_action = 2;
+                ImGui::EndTable();
+            }
+        }
+        else {
+            grupo("CROSSHAIR");
+            if (tabela("##cross"))
+            {
+                static const char* const styles[] = { "Dynamic", "Cross", "Dot", "Original", "Off" };
+                static const char* const colors[] = { "Green", "White", "Red", "Cyan", "Yellow", "Pink" };
+                static_assert(IM_ARRAYSIZE(styles) == CROSSHAIR_STYLES && IM_ARRAYSIZE(colors) == CROSSHAIR_COLORS, "crosshair lists");
+                l_escolha("Style", "Dynamic opens while moving and closes when you hold still. Original uses the game's own sight.", c->crosshair_style, styles, CROSSHAIR_STYLES);
+                ImGui::BeginDisabled(*c->crosshair_style >= CROSSHAIR_ORIGINAL);
+                if (l_escolha("Color", "Crosshair color.", c->crosshair_color, colors, CROSSHAIR_COLORS)) c->aplicou(MENU_MIRA);
+                if (l_int("Size", "Crosshair size.", c->crosshair_size, 50, 200, "%d%%")) c->aplicou(MENU_MIRA);
+                ImGui::EndDisabled();
+                ImGui::EndTable();
+            }
         }
         grupo("ASSISTS");
         const unsigned flags = c->cheats();
@@ -1103,6 +1136,26 @@ static void categoria(MenuCfg* c, int cat)
         }
         nota("Key bindings can be changed in the launcher, under Controls.");
         break;
+    case CAT_COSTUMES:
+    {
+        static const char* const bruce[] = { "Original", "Bloodied" };
+        static const char* const fong[] = { "Original", "Zombie" };
+        grupo("CHARACTER COSTUMES");
+        if (tabela("##costumes"))
+        {
+            bool changed = false;
+            if (costume_unlocked(0))
+                changed |= l_escolha("Bruce McGivern", "Blood stains on Bruce's face and clothing.", &costume_bruce, bruce, 2);
+            else l_info("Bruce McGivern", "%s", "Locked");
+            if (costume_unlocked(1))
+                changed |= l_escolha("Fongling", "Pale skin, clouded eyes and bloodstained clothing.", &costume_fongling, fong, 2);
+            else l_info("Fongling", "%s", "Locked");
+            ImGui::EndTable();
+            if (changed) { apply_costumes(); g_f1_pendente = true; }
+        }
+        nota("Costumes apply during gameplay. Pre-rendered movies keep the original outfits.");
+        break;
+    }
     case CAT_CREDITS:
         grupo("CREDITS");
         if (tabela("##credits"))
@@ -1534,10 +1587,14 @@ extern "C" void imgui_cartao(int W, int H, float ix, float iy, float iw, float i
 static const char* opt_nome(int id)
 {
     switch (id) {
-    case 0: return "AIM ADJUSTMENT"; case 1: return "GUNCON 2 BUTTONS"; case 2: return "CONTROLLER SETTINGS";
+    case OPT_GUN_ID: case 0: return "AIM ADJUSTMENT"; case 1: return "GUNCON 2 BUTTONS"; case 2: return "CONTROLLER SETTINGS";
     case 4: return "MONITOR TUNING"; case 5: return "SCREEN ADJUSTMENT"; case 8: return "SOUND"; case 6: return "VIBRATION";
     case 9: return "MOVIE CAPTIONS"; case OPT_VOL_ID: return "MASTER VOLUME"; case OPT_VOL_ID + 1: return "MUSIC";
     case OPT_VOL_ID + 2: return "SOUND EFFECTS"; case OPT_KEYBINDS_ID: return "KEYBINDS";
+    case OPT_COSTUMES_ID: return "COSTUMES";
+    case OPT_BRUCE_ID: return "BRUCE";
+    case OPT_FONG_ID: return "FONGLING";
+    case OPT_COSTUME_BACK: return "BACK";
     case 12: return "RESTART"; case 13: return "EXIT"; default: return "OPTIONS";
     }
 }
@@ -1626,11 +1683,20 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
         return;
     }
+    const bool costumes = g_opt_n == 3 && g_opt_ids[0] == OPT_BRUCE_ID;
+    const unsigned toggle = __atomic_exchange_n(&g_costume_toggle, 0, __ATOMIC_ACQ_REL);
+    if (toggle) {
+        if ((toggle & 1) && costume_unlocked(0)) costume_bruce ^= 1;
+        if ((toggle & 2) && costume_unlocked(1)) costume_fongling ^= 1;
+        apply_costumes();
+        g_f1_pendente = true;
+        f1_salva_layout();
+    }
     {   // heading
         const float fs = 15.0f * s, esp = 4.0f * s;
         const ImVec2 p = P(CARGA_X0, 44);
         d->AddRectFilled(ImVec2(p.x, p.y - fs * 0.45f), ImVec2(p.x + 3 * s, p.y + fs * 0.45f), cor(ACENTO_VIVO, a));
-        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), "OPTIONS", esp, 0.5f * a);
+        titulo_texto(d, f, fs, ImVec2(p.x + 11 * s, p.y - fs * 0.56f), cor(TEXTO, a), costumes ? "COSTUMES" : "OPTIONS", esp, 0.5f * a);
         d->AddRectFilled(P(CARGA_X0, 64), P(CARGA_X1, 64.0f + fmaxf(1.0f, 1.0f / s)), cor(ImVec4(1, 1, 1, 0.12f), a));
     }
     const float fs = 11.5f * s, esp = 2.8f * s;
@@ -1654,8 +1720,10 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         titulo_texto(d, f, fs, ImVec2(c.x, c.y - fs * 0.56f), cor(tc, a), opt_nome(id), esp, 0);
         if (opt_tem_valor(id))
         {   // the value between two arrows
-            char pct[16]; if (id >= OPT_VOL_ID) snprintf(pct, sizeof pct, "%d%%", opt_vol_le(id - OPT_VOL_ID));
-            const char* v = id >= OPT_VOL_ID ? pct : id == 8 ? (g_opt_som ? "MONO" : "STEREO") : id == 6 ? (g_opt_vib ? "ON" : "OFF") : (g_opt_leg ? "ON" : "OFF");
+            char pct[16]; if (id >= OPT_VOL_ID && id < OPT_KEYBINDS_ID) snprintf(pct, sizeof pct, "%d%%", opt_vol_le(id - OPT_VOL_ID));
+            const char* v = id == OPT_BRUCE_ID ? (!costume_unlocked(0) ? "LOCKED" : costume_bruce ? "BLOODIED" : "ORIGINAL")
+                          : id == OPT_FONG_ID ? (!costume_unlocked(1) ? "LOCKED" : costume_fongling ? "ZOMBIE" : "ORIGINAL")
+                          : id >= OPT_VOL_ID ? pct : id == 8 ? (g_opt_som ? "MONO" : "STEREO") : id == 6 ? (g_opt_vib ? "ON" : "OFF") : (g_opt_leg ? "ON" : "OFF");
             const float xa = OPT_X1 - 150 + OPT_SETA_W * 0.5f, xb = OPT_X1 - OPT_SETA_W * 0.5f;
             const ImU32 sc = cor(mistura(ImVec4(0.40f, 0.40f, 0.39f, 1), ACENTO_VIVO, sel), a);
             opt_seta(d, P(xa, y), 3.6f * s, -1, sc);
@@ -1663,7 +1731,7 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
             const float w = largura_espacado(f, fs, v, esp), xm = (P(xa, y).x + P(xb, y).x) * 0.5f;
             titulo_texto(d, f, fs, ImVec2(xm - w * 0.5f, c.y - fs * 0.56f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), v, esp, 0);
         }
-        else if (id != 13)
+        else if (id != 13 && id != OPT_COSTUME_BACK)
         {   // opens a screen of its own: a chevron
             const ImVec2 q = P(OPT_X1 - 16, y); const float r = 3.4f * s;
             d->AddLine(ImVec2(q.x - r * 0.5f, q.y - r), ImVec2(q.x + r * 0.5f, q.y), cor(tc, a * 0.8f), fmaxf(1.0f, 1.2f * s));
@@ -1672,7 +1740,7 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
     }
     {   // footer
         const float hs = 9.5f * s, he = 2.6f * s;
-        const char* t = g_opt_tela == 6 ? "LEFT CLICK  CONFIRM     WHEEL  YES / NO     RIGHT CLICK  CANCEL"
+        const char* t = costumes ? "ARROWS  CHANGE     ENTER  SELECT     ESC  BACK" : g_opt_tela == 6 ? "LEFT CLICK  CONFIRM     WHEEL  YES / NO     RIGHT CLICK  CANCEL"
                         : g_titulo_estado == 26 ? "ENTER  SELECT     ARROWS  CHANGE     TAB  KEYBINDS     ESC  BACK"
                         : "LEFT CLICK  SELECT     ARROWS  CHANGE     WHEEL  MOVE     RIGHT CLICK  BACK";
         const float w = largura_espacado(f, hs, t, he);
@@ -2473,6 +2541,13 @@ static void icone_secao(ImDrawList* d, int secao, ImVec2 centro, float s, ImU32 
         d->AddCircleFilled(p(4, 2), 1.2f * s, cor_icone);
         d->AddCircleFilled(p(7, -2), 1.2f * s, cor_icone);
         break;
+    case CAT_COSTUMES:
+        linha(-4,-9,-11,-5); linha(-11,-5,-8,1); linha(-8,1,-6,0);
+        linha(-6,0,-6,9); linha(-6,9,6,9); linha(6,9,6,0);
+        linha(6,0,8,1); linha(8,1,11,-5); linha(11,-5,4,-9);
+        d->PathArcTo(p(0,-9),4*s,0,pi,12);
+        d->PathStroke(cor_icone,0,1.5f*s);
+        break;
     case CAT_CREDITS:
         circulo(0, -5, 4);
         d->PathArcTo(p(0, 8), 8 * s, pi, 2 * pi, 16);
@@ -2551,6 +2626,25 @@ extern "C" void imgui_f1_overlay(int w, int h, int menu_aberto)
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
 
+extern "C" void imgui_gun_target(int W,int H,float x,float y,int step)
+{
+    ImGui_ImplOpenGL2_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(W,H);
+    io.DisplayFramebufferScale = ImVec2(1,1);
+    io.DeltaTime = 1.f/60;
+    ImGui::NewFrame();
+    auto d = ImGui::GetForegroundDrawList();
+    d->AddRectFilled({0,0},{(float)W,(float)H},IM_COL32(12,16,20,255));
+    const float r = H * .036f;
+    d->AddCircle({x,y},r,IM_COL32_WHITE,48,2);
+    d->AddCircleFilled({x,y},4,IM_COL32(90,255,120,255));
+    const char* msg = step < 0 ? "Invalid position. Try again.   Esc: cancel" :
+                      step == 1 ? "Shoot target 1 of 2   /   Esc: cancel" : "Shoot target 2 of 2   /   Esc: cancel";
+    d->AddText({(W-ImGui::CalcTextSize(msg).x)/2,H*.5f},IM_COL32_WHITE,msg);
+    ImGui::Render();
+    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+}
 extern "C" void imgui_desenha(MenuCfg* c)
 {
     if (!g_ok) return;

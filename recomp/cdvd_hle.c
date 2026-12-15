@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include "subtitle_timings.inc"
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 #ifdef _WIN32
 #define FSEEK64(f, o) _fseeki64(f, (long long)(o), SEEK_SET)
@@ -67,6 +68,7 @@ static int disc_read(uint32_t lba, uint32_t count, uint8_t* out)
             return -1;
         }
         iso_next_sector = (uint64_t)lba + count;
+        subtitle_timings(lba, count, out);
         return 0;
     }
     memset(out, 0, (size_t)count * 2048);
@@ -79,6 +81,7 @@ static int disc_read(uint32_t lba, uint32_t count, uint8_t* out)
         FSEEK64(v->f, (long long)from * 2048);
         size_t n = fread(out + (size_t)skip * 2048, 1, (size_t)(count - skip) * 2048, v->f); (void)n;
     }
+    subtitle_timings(lba, count, out);
     return 0;
 }
 

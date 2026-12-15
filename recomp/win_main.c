@@ -388,7 +388,11 @@ static int g_mouse_on = 1, g_mouse_preso, g_mouse_inv;
 static volatile int g_img_x, g_img_y, g_img_w, g_img_h;   // where the game image is in the window (mouse in the game's menus)
 static float g_mouse_sens = 1.0f;
 static int g_menu_cursor;   // pointer shown in a game menu
-extern int g_lightgun;
+#include "gun_calibration.h"
+extern int g_lightgun, g_gun_style, g_gun_request;
+static GunCalibration gun_cal = {1500,1500,8500,8500}, gun_pending;
+static int gun_step, gun_from_options;
+void imgui_gun_target(int,int,float,float,int);
 void lightgun_pointer(int x, int y, int width, int height, unsigned buttons, int active);
 // The port draws one pointer of its own (F1 and the game's menus); the Windows cursor stays hidden over the
 // window while it is shown (SetCursor(NULL) alone let the system cursor show on top of it on some PCs).
@@ -1198,7 +1202,9 @@ static void poll_lightgun(int ativo)
     POINT pt;
     if (ativo && GetCursorPos(&pt) && ScreenToClient(g_wnd, &pt))
     {
-        lightgun_pointer(pt.x - g_img_x, pt.y - g_img_y, g_img_w, g_img_h, buttons, 1);
+        const int w = g_img_w, h = g_img_h;
+        lightgun_pointer(gun_axis(pt.x - g_img_x, w, gun_cal.left, gun_cal.right),
+                         gun_axis(pt.y - g_img_y, h, gun_cal.top, gun_cal.bottom), w, h, buttons, 1);
         return;
     }
     lightgun_pointer(0, 0, 0, 0, 0, 0);
@@ -2229,7 +2235,24 @@ static void menu_imgui(int W, int H)
     c.scaling_active = g_scaling_active;
     c.output = g_dx_output == 12 ? "Direct3D 12" : "Direct3D 11";
     c.aplicou = menu_aplicou; c.fechar = menu_fechar;
+    if (gun_step) {
+        RECT rc;
+        if (GetClientRect(g_wnd, &rc) && rc.right && rc.bottom) {
+            float t = gun_step == 2 ? .85f : .15f;
+            imgui_gun_target(W,H,(g_img_x+t*g_img_w)*W/rc.right,(g_img_y+t*g_img_h)*H/rc.bottom,gun_step);
+        }
+        return;
+    }
+    int gun_style = __atomic_load_n(&g_gun_style, __ATOMIC_RELAXED);
+    c.gun_style = g_lightgun ? &gun_style : NULL;
+    c.gun_action = 0;
     imgui_desenha(&c);
+    if (c.gun_action == 1) gun_step = 1;
+    if (c.gun_action == 2) gun_cal = gun_identity;
+    if (c.gun_action == 2 || gun_style != __atomic_load_n(&g_gun_style, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&g_gun_style, gun_style, __ATOMIC_RELAXED);
+        salva_config();
+    }
     if (crosshair_style != __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED)) {
         __atomic_store_n(&g_crosshair_style, crosshair_style, __ATOMIC_RELAXED);
         salva_config();
@@ -2386,16 +2409,17 @@ static void draw_crosshair(int ox, int y0, int w, int h)
     uint32_t point = g_crosshair[g_lendo];
     int style = __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED);
     if (g_lightgun)
-    {   // the crosshair follows the gun pointer, read now (not with the game frame); "Original" draws the cross, since
-        // the game has no sight of its own with a light gun; "Off" leaves the screen clean (guns with their own aim)
+    {
+        if (__atomic_load_n(&g_gun_style, __ATOMIC_RELAXED) != 0) return;
         point = 0;
-        if (style == CROSSHAIR_ORIGINAL) style = CROSSHAIR_CROSS;
+        style = CROSSHAIR_CROSS;
         POINT pt; const char* fixo = getenv("RDA_PONTEIRO_TESTE");   // (tests: a fixed client position)
         const int iw = g_img_w, ih = g_img_h;
         if (g_gun_mira && !ponteiro_proprio() && iw > 0 && ih > 0 &&
             (fixo ? sscanf(fixo, "%ld,%ld", &pt.x, &pt.y) == 2 : g_cursor_escondido && GetCursorPos(&pt) && ScreenToClient(g_wnd, &pt)))
         {
-            const int px = pt.x - g_img_x, py = pt.y - g_img_y;
+            const int px = gun_axis(pt.x - g_img_x, iw, gun_cal.left, gun_cal.right);
+            const int py = gun_axis(pt.y - g_img_y, ih, gun_cal.top, gun_cal.bottom);
             if (px >= 0 && py >= 0 && px < iw && py < ih)
                 point = (1u << 31) | (uint32_t)(px * 640 / iw) | ((uint32_t)(py * 480 / ih) << 10) | (24u << 19);
         }
@@ -2407,7 +2431,7 @@ static void draw_crosshair(int ox, int y0, int w, int h)
         {0.27f, 1.0f, 0.40f}, {1, 1, 1}, {1, 0.28f, 0.32f},
         {0.25f, 0.85f, 1}, {1, 0.80f, 0.22f}, {1, 0.43f, 0.86f}
     };
-    const float* rgb = palette[g_crosshair_color];
+    const float* rgb = palette[g_lightgun ? 0 : g_crosshair_color];
     const float scale = h * g_crosshair_size / 108000.0f;
     const float x = ((point & 1023) + 0.5f) * w / 640.0f;
     const float y = (((point >> 10) & 511) + 0.5f) * h / 480.0f;
@@ -2909,7 +2933,7 @@ static void salva_config(void)
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
                                           "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=",
-                                          "modo_classico=", "stick_mira=", "mouse_nativo=", "filmes_tela_cheia=", "resolucao_dinamica=" };
+                                          "modo_classico=", "stick_mira=", "mouse_nativo=", "filmes_tela_cheia=", "resolucao_dinamica=", "lightgun_style=", "lightgun_cal=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -2922,6 +2946,8 @@ static void salva_config(void)
     { extern int g_stick_mira; snprintf(val[45], 64, "%d", g_classico_cfg); snprintf(val[46], 64, "%d", g_stick_mira); }
     { extern int g_mouse_nativo; snprintf(val[47], 64, "%d", g_mouse_nativo); }
     snprintf(val[48], 64, "%d", g_filmes_cheios);
+    snprintf(val[50], 64, "%d", __atomic_load_n(&g_gun_style, __ATOMIC_RELAXED));
+    snprintf(val[51], 64, "%d,%d,%d,%d", gun_cal.left,gun_cal.top,gun_cal.right,gun_cal.bottom);
     snprintf(val[49], 64, "%d", g_rdin);
     snprintf(val[37], 64, "%d", g_ui_sons); snprintf(val[43], 64, "%d", g_vol_musica); snprintf(val[44], 64, "%d", g_vol_efeitos);
     { extern float g_stick_sens; extern int g_stick_inv, g_stick_camera; snprintf(val[40], 64, "%.2f", g_stick_sens); snprintf(val[41], 64, "%d", g_stick_inv); snprintf(val[42], 64, "%d", g_stick_camera); }
@@ -2991,6 +3017,7 @@ static void txt_1252(const char* in, char* out, int n)
 }
 static void menu_abre(int on)
 {
+    if (!on) gun_step = gun_from_options = 0;
     g_menu = on;
     if (g_lightgun && on) poll_lightgun(0);
     if (on) { g_menu_sel = g_menu_sel < 0 || g_menu_sel >= M_N ? 0 : g_menu_sel; prende_mouse(0); }
@@ -3123,6 +3150,29 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             if (!(lp & (1L << 30))) menu_abre(!g_menu);
             return 0;
         }
+    }
+    if (g_menu && gun_step && ((m == WM_KEYDOWN && wp == VK_ESCAPE) || m == WM_RBUTTONDOWN || m == WM_LBUTTONDOWN))
+    {
+        if (m == WM_LBUTTONDOWN) {
+            int x = (short)LOWORD(lp) - g_img_x, y = (short)HIWORD(lp) - g_img_y;
+            if (x < 0 || y < 0 || x >= g_img_w || y >= g_img_h) return 0;
+            x = (int)(x * 10000.0 / g_img_w + .5);
+            y = (int)(y * 10000.0 / g_img_h + .5);
+            if (gun_step != 2) {
+                gun_pending = gun_identity;
+                gun_pending.left = x; gun_pending.top = y;
+                gun_step = gun_valid(gun_pending) ? 2 : -1;
+                return 0;
+            }
+            gun_pending.right = x; gun_pending.bottom = y;
+            if (!gun_valid(gun_pending)) { gun_step = -1; return 0; }
+            gun_cal = gun_pending;
+            salva_config();
+        }
+        gun_step = 0;
+        if (gun_from_options) menu_abre(0);
+        InvalidateRect(h, NULL, FALSE);
+        return 0;
     }
     if (g_menu && g_imgui_ok)
     {   // menu aberto: teclado e mouse vão para o menu (o jogo não recebe nada)
@@ -3278,6 +3328,18 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
             extern void audio_f9_record(const char*);
             fprintf(stderr, "[F9] previous frames: max %.2f ms, %u over 20 ms; audio device queue empty %lu times\n",
                     1000.0 * longest / frequency.QuadPart, slow, audio_device_underruns());
+            // Keep the measurement across restarts (rda_jogo.log is truncated at boot).
+            char history[MAX_PATH * 2];
+            snprintf(history, sizeof history, "%s\\logs\\f9.log", g_root);
+            FILE* fp = fopen(history, "a");
+            if (fp) {
+                SYSTEMTIME now; GetLocalTime(&now);
+                fprintf(fp, "%04u-%02u-%02u %02u:%02u:%02u frames=%ld max_ms=%.2f over_20ms=%u audio_underruns=%lu\n",
+                    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+                    last > 120 ? 119L : last > 0 ? last - 1 : 0L,
+                    1000.0 * longest / frequency.QuadPart, slow, audio_device_underruns());
+                fclose(fp);
+            }
             // Normal F9 measures the recent frames without forcing a synchronous GPU readback.
             if (!(GetKeyState(VK_SHIFT) & 0x8000)) return 0;
             extern char g_dump_req_path[512]; extern void gs_dump_pedir(int); SYSTEMTIME t; GetLocalTime(&t);
@@ -3392,6 +3454,7 @@ static void tira_foto(const char* nome)
 static unsigned long g_fotos_v[64]; static int g_nfotos_v;   // teste_fotos_vsync=v1,v2,...: fotos em VSyncs exatos
 static void read_config(void)
 {
+    int gun_style_set = 0;
     char path[MAX_PATH * 2]; snprintf(path, sizeof path, "%s\\config\\rda.ini", g_root);
     FILE* f = fopen(path, "rb"); char line[1024];
     while (f && fgets(line, sizeof line, f))
@@ -3451,6 +3514,11 @@ static void read_config(void)
         if (!strncmp(line, "mouse_sens=", 11)) { float v = (float)atof(line + 11); if (v > 0.01f && v < 20.f) g_mouse_sens = v; }
         if (!strncmp(line, "mouse_inverter_y=1", 18)) g_mouse_inv = 1;
         if (!strncmp(line, "mouse=0", 7)) g_mouse_on = 0;
+        if (!strncmp(line, "lightgun_style=", 15)) { int v = atoi(line+15); if (v >= 0 && v <= 2) { g_gun_style = v; gun_style_set = 1; } }
+        if (!strncmp(line, "lightgun_cal=", 13)) {
+            GunCalibration a;
+            if (sscanf(line+13,"%d,%d,%d,%d",&a.left,&a.top,&a.right,&a.bottom)==4 && gun_valid(a)) gun_cal = a;
+        }
         if (!strncmp(line, "lightgun=", 9)) g_lightgun = atoi(line + 9) != 0;
         if (!strncmp(line, "guncon_usb=", 11)) { extern int g_guncon_usb; g_guncon_usb = atoi(line + 11) != 0; }
         if (!strncmp(line, "dev_cheats=", 11)) { extern int g_dev_cheats; g_dev_cheats = atoi(line + 11) != 0; }
@@ -3479,6 +3547,7 @@ static void read_config(void)
         }
     }
     if (f) fclose(f);
+    if (!gun_style_set && g_lightgun && g_crosshair_style == CROSSHAIR_OFF) g_gun_style = 2;
     if (getenv("RDA_CLASSICO")) g_classico = g_classico_cfg = atoi(getenv("RDA_CLASSICO")) != 0;
     if (g_classico)
     {
@@ -3777,6 +3846,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     for (;;)
     {
         while (PeekMessage(&m, 0, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) { exit_code = (int)m.wParam; goto out; } TranslateMessage(&m); DispatchMessage(&m); }
+        if (__atomic_exchange_n(&g_gun_request, 0, __ATOMIC_ACQ_REL) && g_imgui_ok && !g_menu) {
+            menu_abre(1);
+            gun_step = gun_from_options = 1;
+        }
         if (__atomic_exchange_n(&g_opt_keybinds_pedido, 0, __ATOMIC_ACQ_REL)) keybinds_abre();
         poll_input();
         cursor_garante();

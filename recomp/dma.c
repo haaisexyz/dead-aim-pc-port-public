@@ -4,6 +4,9 @@
 #include "ee.h"
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef _WIN32
+#include "subtitles.inc"
+#endif
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 
 void gfx_gif_data(const uint8_t* qw, uint32_t count);    // pacotes GIF (PATH3)
@@ -48,6 +51,10 @@ static void feed(int ch, uint32_t addr, uint32_t qwc)
                     { extern uint32_t g_trace_ring[256]; extern unsigned g_trace_pos; LOG("[achar] funções recentes:"); for (int k = 64; k > 0; k--) LOG(" %X", g_trace_ring[(g_trace_pos - k) & 255]); LOG("\n"); }
                     break; } }
     }
+#ifdef _WIN32
+    if ((ch == 1 || ch == 2) && qwc == 1 + SUB_BYTES / 16)
+        p = subtitle_packet(p);
+#endif
     if (ch == 2) gfx_gif_data(p, qwc);
     else if (ch == 1 || ch == 0) vappend(p, (size_t)qwc * 16);
 }

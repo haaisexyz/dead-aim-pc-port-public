@@ -633,6 +633,8 @@ int mod_keep_shoulder_aim(uint32_t player)
 // Mira na tela (gancho na entrada de func_002277D4, a0 = objeto da mira): o mouse move a mira direto,
 // em pixels da tela do PS2 (640x480), sem passar pelo analógico. O jogo continua somando o analógico
 // direito do controle por cima, do jeito dele.
+int g_lightgun, g_gun_request, g_gun_style;
+static int gun_x = -1, gun_y;
 static void mod_mira(uint32_t obj)
 {
     if (!ok_end(obj)) return;
@@ -810,8 +812,31 @@ uint32_t mod_crosshair_frame(void)
 
 int mod_replace_gunsight(Ctx* c)
 {
-    const int style = __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED);
     const uint32_t sight = c->r[4].uw;
+    if (g_lightgun)
+    {
+        // CKzSprite_GunSight::draw is still called in GunCon mode, with visibility (+20)
+        // cleared. Draw the original sprite once with temporary offsets, leaving aim logic alone.
+        static int drawing;
+        if (drawing) return 0;
+        if (__atomic_load_n(&g_gun_style, __ATOMIC_RELAXED) != 1 || gun_x < 0 ||
+            !ok_end(sight) || !ok_end(sight + 200) || !ok_end(rd32(sight)) ||
+            !rd32(sight + 192) || g_vsync_count - g_pc_em_jogo_vs > 2) return 1;
+        const uint32_t parent = rd32(sight);
+        const uint32_t visible = rd32(sight + 20), dx = rd32(sight + 196), dy = rd32(sight + 200);
+        wr32(sight + 20, 1);
+        wr32(sight + 196, dx + gun_x - rd32(parent + 100));
+        wr32(sight + 200, dy + gun_y - rd32(parent + 104));
+        extern void f_001528A4(Ctx*);
+        drawing = 1;
+        f_001528A4(c);
+        drawing = 0;
+        wr32(sight + 20, visible);
+        wr32(sight + 196, dx);
+        wr32(sight + 200, dy);
+        return 1;
+    }
+    const int style = __atomic_load_n(&g_crosshair_style, __ATOMIC_RELAXED);
     if (style == CROSSHAIR_ORIGINAL || !ok_end(g_jogador) || !ok_end(sight) ||
         rd32(g_jogador + 5208) != 1 || g_vsync_count - g_pc_em_jogo_vs > 2 ||
         !rd32(sight) || !rd32(sight + 4) || !rd32(sight + 8) || !rd32(sight + 12) || !rd32(sight + 20))
@@ -1262,7 +1287,7 @@ static int opt_gira(uint32_t anel, int n, int id)
     }
     return (int)rd32(anel) == id;
 }
-// The list leaves out AIM ADJUSTMENT (calibrates a light gun to a CRT: the port's light gun points without one) and
+// Replace the CRT-only AIM ADJUSTMENT with a virtual row even before the first gun report. Remove
 // SCREEN ADJUSTMENT (moves the picture on a TV through the GS display offset, which the port's output does not use).
 static void opt_poda(uint32_t anel)
 {
@@ -1316,6 +1341,43 @@ static void opt_pergunta(Ctx* c, uint32_t o, uint32_t palavra)
 // down on MOVIE CAPTIONS and up on the entry after it step into the rows. RDA_OPT_VOL_ANTIGO=1: without them.
 int opt_vol_muda(int qual, int delta);   // win_main.c: 1 if the value changed
 static int s_opt_vol;
+static int costume_focus;
+unsigned g_costume_toggle;
+
+// Virtual list inside title Options. Keep the PS2 cursor on the parent menu.
+static int costume_input(Ctx* c, uint32_t word, uint32_t repeat, int cmd)
+{
+    const unsigned pressed = ok_end(word) ? rd32(word) : 0;
+    const unsigned held = ok_end(repeat) ? rd32(repeat) : 0;
+    const unsigned consume = PC_UI_DIRECTIONS | PC_UI_CONFIRM | PC_UI_BACK | PC_UI_START;
+    if (ok_end(word)) wr32(word, pressed & ~consume);
+    if (ok_end(repeat)) wr32(repeat, held & ~consume);
+    const int type = cmd >> 8, id = cmd & 255;
+    const unsigned nav = pressed | held;
+    const int old = costume_focus;
+    if (id >= OPT_BRUCE_ID && id <= OPT_COSTUME_BACK) costume_focus = id;
+    else if (nav & PC_UI_UP) costume_focus = old == OPT_BRUCE_ID ? OPT_COSTUME_BACK : old - 1;
+    else if (nav & PC_UI_DOWN) costume_focus = old == OPT_COSTUME_BACK ? OPT_BRUCE_ID : old + 1;
+    const int choose = (pressed & (PC_UI_CONFIRM | PC_UI_START)) || type == TITULO_DECIDE;
+    if (type == TITULO_VOLTA || (pressed & PC_UI_BACK) || (choose && costume_focus == OPT_COSTUME_BACK)) {
+        costume_focus = 0;
+        titulo_som(c, f_0016FDA0);
+        return 0;
+    }
+    if (costume_focus != OPT_COSTUME_BACK &&
+        (choose || (pressed & (PC_UI_LEFT | PC_UI_RIGHT)) || type == OPT_ESQ || type == OPT_DIR)) {
+        __atomic_fetch_xor(&g_costume_toggle, 1u << (costume_focus - OPT_BRUCE_ID), __ATOMIC_RELEASE);
+        titulo_som(c, f_0016FDA0);
+    } else if (old != costume_focus) titulo_som(c, f_0016FDA0);
+    g_opt_ids[0] = OPT_BRUCE_ID;
+    g_opt_ids[1] = OPT_FONG_ID;
+    g_opt_ids[2] = OPT_COSTUME_BACK;
+    g_opt_n = 3;
+    g_opt_atual = costume_focus;
+    g_opt_tela = 0;
+    __atomic_store_n(&g_opt_v, g_vsync_count, __ATOMIC_RELEASE);
+    return 1;
+}
 static int opt_vol_ligado(void) { static int v = -1; if (v < 0) v = getenv("RDA_OPT_VOL_ANTIGO") == NULL; return v; }
 static void opt_extra_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uint32_t repete, int primeiro, int ultimo)
 {
@@ -1332,6 +1394,16 @@ static void opt_extra_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uin
         const int q = s_opt_vol - OPT_VOL_ID;
         if (ev & CIMA) { if (s_opt_vol == primeiro) { s_opt_vol = 0; opt_gira(anel, n, 9); } else s_opt_vol--; titulo_som(c, f_0016FDA0); }
         else if (ev & BAIXO) { if (s_opt_vol == ultimo) { s_opt_vol = 0; opt_gira(anel, n, depois); } else s_opt_vol++; titulo_som(c, f_0016FDA0); }
+        else if (s_opt_vol == OPT_GUN_ID)
+        {
+            if (w & (DECIDE | PC_UI_START)) __atomic_store_n(&g_gun_request, 1, __ATOMIC_RELEASE);
+            tira |= PC_UI_START;
+        }
+        else if (s_opt_vol == OPT_COSTUMES_ID)
+        {
+            if (w & (DECIDE | PC_UI_START)) { costume_focus = OPT_BRUCE_ID; titulo_som(c, f_0016FDFC); }
+            tira |= PC_UI_START;
+        }
         else if (s_opt_vol == OPT_KEYBINDS_ID)
         {
             if (w & (DECIDE | PC_UI_START)) __atomic_store_n(&g_opt_keybinds_pedido, 1, __ATOMIC_RELEASE);
@@ -1354,17 +1426,24 @@ static void opt_gancho(Ctx* c)
     if (tela == 1 || tela == 2 || tela == 4) { opt_sub(c, o, palavra, tela); return; }
     if (tela == 6) { opt_pergunta(c, o, palavra); return; }
     if (tela != 0) return;
+    if (rd32(anel + 0x48) > 16) return;
     opt_poda(anel);
     const int n = (int)rd32(anel + 0x48);
     if (n < 1 || n > 16) return;
     const int vol = opt_vol_ligado() && n <= 13;
-    const int keybinds = g_titulo_estado == 26 && n + (vol ? 3 : 0) < 16;
-    const int primeiro = vol ? OPT_VOL_ID : OPT_KEYBINDS_ID;
-    const int ultimo = keybinds ? OPT_KEYBINDS_ID : OPT_VOL_ID + 2;
-    if (g_vsync_count - __atomic_load_n(&g_opt_v, __ATOMIC_ACQUIRE) > 4) s_opt_vol = 0;   // the list just opened
+    const int gun = g_lightgun && vol && n <= 12;
+    const int keybinds = g_titulo_estado == 26 && n + gun + (vol ? 3 : 0) < 16;
+    const int primeiro = gun ? OPT_GUN_ID : vol ? OPT_VOL_ID : OPT_KEYBINDS_ID;
+    const int costumes = keybinds && n + gun + (vol ? 3 : 0) + 2 <= 16;
+    const int ultimo = costumes ? OPT_COSTUMES_ID : keybinds ? OPT_KEYBINDS_ID : OPT_VOL_ID + 2;
+    if (g_vsync_count - __atomic_load_n(&g_opt_v, __ATOMIC_ACQUIRE) > 4) s_opt_vol = costume_focus = 0;   // the list just opened
     if (s_opt_vol < primeiro || s_opt_vol > ultimo) s_opt_vol = 0;
-    if (vol || keybinds) opt_extra_teclas(c, anel, n, palavra, c->r[6].uw, primeiro, ultimo);
-    const int cmd = __atomic_exchange_n(&g_opt_cmd, 0, __ATOMIC_ACQ_REL);
+    if (!costumes) costume_focus = 0;
+    int cmd = __atomic_exchange_n(&g_opt_cmd, 0, __ATOMIC_ACQ_REL);
+    if (costume_focus) {
+        if (costume_input(c, palavra, c->r[6].uw, cmd)) return;
+        cmd = 0;
+    } else if (vol || keybinds) opt_extra_teclas(c, anel, n, palavra, c->r[6].uw, primeiro, ultimo);
     if (cmd)
     {
         const int tipo = cmd >> 8, id = cmd & 0xFF, atual = (int)rd32(anel);
@@ -1373,7 +1452,15 @@ static void opt_gancho(Ctx* c)
         {   // one of the port's rows: the pointer chose it or clicked its arrows
             if (id != s_opt_vol && tipo == TITULO_SOBRE) titulo_som(c, f_0016FDA0);
             s_opt_vol = id;
-            if (id == OPT_KEYBINDS_ID)
+            if (id == OPT_GUN_ID)
+            {
+                if (tipo == TITULO_DECIDE) __atomic_store_n(&g_gun_request, 1, __ATOMIC_RELEASE);
+            }
+            else if (id == OPT_COSTUMES_ID)
+            {
+                if (tipo == TITULO_DECIDE) { costume_focus = OPT_BRUCE_ID; titulo_som(c, f_0016FDFC); }
+            }
+            else if (id == OPT_KEYBINDS_ID)
             {
                 if (tipo == TITULO_DECIDE) __atomic_store_n(&g_opt_keybinds_pedido, 1, __ATOMIC_RELEASE);
             }
@@ -1788,7 +1875,6 @@ static void mod_gancho_corpo(Ctx* c, uint32_t a)
 // 0x1D3AC4 turns X/Y into screen coordinates with the gun calibration. The port inverts that formula,
 // so a pointer over the game image (a mouse, or a Sinden gun, which reports an absolute mouse position)
 // lands where it points without calibrating.
-int g_lightgun;  // lightgun=1, read before starting the game thread
 // One snapshot across threads: [unread presses | held buttons | Y | X]. 0xFFFF means off screen.
 static uint64_t g_lightgun_state = UINT64_C(0xFFFFFFFF);
 #define LIGHTGUN_SAMPLE_MASK UINT64_C(0x0000FFFFFFFFFFFF)
@@ -1814,9 +1900,7 @@ int lightgun_report(uint8_t r[8])
 {
     if (!g_lightgun) return 0;
     // The gun counts as connected once it sends data (0x1D39D0 sets +8). Connected at boot, the game opens
-    // its Aim Adjustment screen (centre shot, off-screen shot, corner shot). The pointer needs no
-    // calibration, so the gun connects when the player first gets control; Options -> Aim Adjustment
-    // still works afterwards.
+    // its CRT adjustment screen. Connect only in play. The port handles pointer calibration separately.
     if (!g_pc_em_jogo_vs && !rd32(0x4394C0 + 8)) return 0;
     const uint32_t st = 0x4394C0, scr = 0x295250, cal = 0x2DDF98;
     const uint64_t sample = __atomic_fetch_and(&g_lightgun_state, LIGHTGUN_SAMPLE_MASK, __ATOMIC_RELAXED);
@@ -1830,6 +1914,8 @@ int lightgun_report(uint8_t r[8])
         extern unsigned long g_vsync_count;
         for (int i = 0; i < n; i++) if (g_vsync_count >= t0[i]) { u = tu[i]; v = tv[i]; w = g_vsync_count <= t1[i] ? tb[i] : 0; }
     }
+    gun_x = u >= 0 && u < 1 && v >= 0 && v < 1 ? (int)(u * 640) : -1;
+    gun_y = gun_x >= 0 ? (int)(v * 480) : 0;
     int x = 0, y = 0;   // X below 2: pointing off screen (0x1D3AC4)
     int s112 = (int)rd32(st + 112), s116 = (int)rd32(st + 116), s120 = (int)rd32(st + 120), s124 = (int)rd32(st + 124);
     int s128 = (int)rd32(st + 128), s152 = (int)rd32(st + 152), s156 = (int)rd32(st + 156);

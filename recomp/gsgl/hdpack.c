@@ -281,13 +281,14 @@ static void stats_flush(void)
              (unsigned)(check_ns / 1000000), (unsigned)(upload_ns / 1000000), (unsigned)(key_ns / 1000000));
 }
 
-void hdpack_note(unsigned int t, uint64_t tex0, uint64_t texa, int flags)
+void hdpack_note(unsigned int t, uint64_t tex0, uint64_t texa, int flags, const uint32_t* decoded)
 {
     Key k;
     Entry* e;
+    if (!hdpack_active()) return;
     uint64_t t0 = SDL_GetTicksNS();
     uint32_t W = 1u << ((tex0 >> 26) & 0xF), H = 1u << ((tex0 >> 30) & 0xF);
-    if (!hdpack_active() || !make_key(tex0, texa, &k)) return;
+    if (!make_key(tex0, texa, &k)) return;
     if (export_dir[0] && (W >= 256 || H >= 256 || getenv("RDA_EXPORT_SMALL")) && !(flags & (NTEX_FONT | NTEX_KEEP))) {
         char path[sizeof export_dir + 80];
         if (k.clut) SDL_snprintf(path, sizeof path, "%s/%llx-%llx-%08x.png", export_dir,
@@ -321,7 +322,8 @@ void hdpack_note(unsigned int t, uint64_t tex0, uint64_t texa, int flags)
     if (e && (flags & NTEX_FONT) && !g_config.hd_textures_font) { fonts++; e = NULL; }   /* the game's own font */
     map[t] = e ? ((uint32_t)(e - ents) + 1) | (uint32_t)(flags & 3) << 28 : 0;
     if (e && e->st == 0 && e->verdict == V_UNKNOWN && !e->orig && (e->orig = malloc((size_t)W * H * 4))) {
-        gs_decode_texture(tex0, texa, W, H, e->orig);   /* for the check (GS memory and CLUT are this texture's now) */
+        if (decoded) memcpy(e->orig, decoded, (size_t)W * H * 4);
+        else gs_decode_texture(tex0, texa, W, H, e->orig);   /* for the check (GS memory and CLUT are this texture's now) */
         e->ow = (int)W; e->oh = (int)H;
     }
     stats();
@@ -558,9 +560,9 @@ static void read_check(Entry* e, uint64_t need)
     e->n = 0; e->r = -1; e->data = NULL; e->why[0] = 0;
     if (!need) SDL_strlcpy(e->why, "too large, or not a DDS / PNG of the formats used", sizeof(e->why));
     else if (!SDL_strcasecmp(strrchr(path, '.'), ".png")) {
-        SDL_Surface* s = SDL_LoadPNG(path);
-        e->data = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_ABGR8888) : NULL;   /* RGBA bytes */
-        SDL_DestroySurface(s);
+        /* sdl_compat already requests four packed RGBA channels from stb.
+           Keep this allocation until the last upload slice instead of duplicating it. */
+        e->data = SDL_LoadPNG(path);
         if (e->data) e->n = (size_t)((SDL_Surface*)e->data)->pitch * ((SDL_Surface*)e->data)->h;
     } else e->data = SDL_LoadFile(path, &e->n);
     t1 = SDL_GetTicksNS();
@@ -825,6 +827,7 @@ static void pump_upload(void)
 void hdpack_frame(int faded)
 {
     fade = faded;
+    stats_flush();
     if (!qm || !nloading) return;
     typedef void (GLAPIENTRY *GetInteger)(GLenum, GLint*);
     static GetInteger get_integer;
@@ -848,7 +851,6 @@ unsigned int hdpack_bind(unsigned int t, float* ascale, int* has_mips)
     Entry* e;
     *has_mips = 0;
     if (state <= 0) return t;
-    stats_flush();
     if (t >= cmap || !map[t]) return t;
     e = &ents[(map[t] & 0x0FFFFFFF) - 1];
     if (e->st == 3 && usable(e, map[t] >> 28)) e->st = 0;   /* not used so far, now asked for (font / UI setting) */
