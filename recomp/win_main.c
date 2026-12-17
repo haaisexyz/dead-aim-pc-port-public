@@ -1039,7 +1039,7 @@ static int menu_mouse(uint32_t* b)
         static float ix_ant = -1, iy_ant = -1; static int item_ant = -2;
         const int pagina = g_inv_pagina;
         int item = inv_item_em(gx, gy);
-        const int mexeu = fabsf(gx - ix_ant) > 0.5f || fabsf(gy - iy_ant) > 0.5f; ix_ant = gx; iy_ant = gy;
+        const int mexeu = gx != ix_ant || gy != iy_ant; ix_ant = gx; iy_ant = gy;
         if (pagina != 0 && !(item >= 0 && item < 0x100))
         {   // MAP / FILE: a floor, an arrow, the open button or the picture (mods.c inv_vista_gancho: the game's commands)
             item = inv_vista_em(gx, gy, pagina == 1);
@@ -1064,7 +1064,11 @@ static int menu_mouse(uint32_t* b)
         }
         else if (mexeu && item != item_ant)
         {
-            if (item >= 0 && item < 0x100 && g_inv_foco == 0 && item != g_inv_menu) __atomic_store_n(&g_inv_cmd, INV_SOBRE_MENU << 16 | item << 8, __ATOMIC_RELEASE);
+            if (item >= 0 && item < 0x100 && g_inv_foco == 0) {
+                int pending = __atomic_load_n(&g_inv_cmd, __ATOMIC_ACQUIRE);
+                if (!pending || (pending >> 16) == INV_SOBRE_MENU)
+                    __atomic_compare_exchange_n(&g_inv_cmd,&pending,INV_SOBRE_MENU << 16 | item << 8,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+            }
             else if (item >= 0x100 && g_inv_foco == 1 && (item >> 8) != g_inv_col) __atomic_store_n(&g_inv_cmd, INV_SOBRE_COL << 16 | (item >> 8) << 8, __ATOMIC_RELEASE);
         }
         if (mexeu) item_ant = item;

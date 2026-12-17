@@ -157,6 +157,7 @@ unsigned long g_vsync_count;
 static struct { double t0; uint32_t base; uint64_t ult; } g_tim[4];   // ult: contagem (sem dar a volta) já vista pelas interrupções
 static uint32_t g_io[0x10000 / 4];
 uint32_t* io_regs(void) { return g_io; }
+static unsigned long g_last_flip;
 static double g_vs_next;   // when the next VSync is due (pump_interrupts)
 static uint32_t g_dma_pending;   // (defined below: DMA ends not yet handed to the game)
 // IDLE WAITS. Between frames the game does not sleep: it spins reading Timer 1 (the HBLANK counter, mode 0x83)
@@ -297,6 +298,19 @@ uint32_t io_read32(uint32_t a)
             pump_interrupts();
             int n = off >> 11;
             const uint32_t cnt = timer_count(n);
+            // After a gameplay flip the PC already owns the submitted frame. The
+            // post-submit poll in f_001D1110 only needs a safe raster window
+            // to dispatch f_001D1378. Waiting for the next physical scanline
+            // here can hold the logic across VBlank on room entry. Supply the
+            // window locally, leaving the timer, DMA and VSync clocks intact.
+            if (n == 1 && g_ctx.r[31].uw == 0x001D1148 && g_last_flip == g_vsync_count)
+            {
+                extern volatile unsigned long g_pc_em_jogo_vs;
+                const uint32_t obj = g_ctx.r[16].uw;
+                if (g_vsync_count && g_pc_em_jogo_vs == g_vsync_count &&
+                    obj < 0x02000000u - 408 && rd32(obj + 408) && (cnt & 255) < 201)
+                    return (cnt & ~255u) | 201u;
+            }
             if (n == 1) espera_ociosa(g_ctx.r[31].uw, cnt, now_s());
             return cnt;
         }
@@ -415,14 +429,23 @@ void io_write32(uint32_t a, uint32_t v)
 extern uint64_t gs_priv[0x200];
 // o jogo escreve DISPFB uma vez por quadro, quando o quadro está pronto: é a hora de mostrar
 // (mostrar no meio do desenho fazia a imagem tremer, porque o jogo desenha no buffer exibido)
-static unsigned long g_last_flip;
 volatile unsigned long g_flip_count;   // quadros que o jogo terminou (usado pela entrada para segurar o toque)
 static void gs_flip_hint(uint32_t off)
 {
     if (off == 0x0070 || off == 0x0090)
     {
         extern unsigned long g_vsync_count;
-        if (g_last_flip != g_vsync_count) { g_flip_count++; extern void gs_push_flip(void); gs_push_flip(); }
+        if (g_last_flip != g_vsync_count) {
+            // Count distinct late gameplay frames, even at a steady two VSyncs per flip.
+            // Ignore intentional half-rate movies, loading pauses and repeated register writes.
+            extern volatile unsigned long g_pc_em_jogo_vs, g_logica_lenta;
+            const unsigned long gap = g_vsync_count - g_last_flip;
+            if (gap >= 2 && gap <= 6 && g_pc_em_jogo_vs && g_vsync_count - g_pc_em_jogo_vs < 4)
+                __atomic_add_fetch(&g_logica_lenta, 1, __ATOMIC_RELAXED);
+            g_flip_count++;
+            extern void gs_push_flip(void);
+            gs_push_flip();
+        }
         g_last_flip = g_vsync_count;
     }
 }
@@ -709,7 +732,7 @@ static void pump_interrupts(void)
             if (!tsc_ms) { LARGE_INTEGER f, c0, c1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c0); uint64_t r0 = __builtin_ia32_rdtsc(); do QueryPerformanceCounter(&c1); while ((c1.QuadPart - c0.QuadPart) * 200 < f.QuadPart); tsc_ms = (double)(__builtin_ia32_rdtsc() - r0) * 1000.0 * f.QuadPart / ((c1.QuadPart - c0.QuadPart) * 1000.0) / 1000.0; }
             if (p >= 2 && p != ant && n < 200) { n++; LOG("[lento] vsync %lu: o quadro da lógica levou %u VSyncs (setores do disco lidos desde o último: %lu) | último VSync: VU0 %.1f ms, VU1 %.1f ms, esperando o desenho %.1f ms, GS ocupado %.1f ms, total %.1f ms\n",
                 g_vsync_count, p, g_cd_setores - cd_ant, (g_t_vu0 - v0a) / tsc_ms, (g_t_vu1 - v1a) / tsc_ms, (g_t_cap - capa) / tsc_ms, (g_t_gs - gsa) / tsc_ms, (tsc - tsca) / tsc_ms); }
-            if (p >= 2 && p != ant) { cd_ant = g_cd_setores; extern volatile unsigned long g_logica_lenta; g_logica_lenta++; }   // gs_gl.c: dynamic resolution
+            if (p >= 2 && p != ant) cd_ant = g_cd_setores;
             v0a = g_t_vu0; v1a = g_t_vu1; capa = g_t_cap; gsa = g_t_gs; tsca = tsc;
             ant = p;
         }

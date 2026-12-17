@@ -615,10 +615,14 @@ static void aq_anota(char k, GLenum fmt, int w, int h)
     if (*n <= linhas || aq_n == AQ_MAX) return;
     aq[aq_n].k = k; aq[aq_n].fmt = fmt; aq[aq_n].w = w; aq[aq_n].h = h; aq[aq_n].s = g_scale; aq_n++;
 }
-/* One append per frame instead of opening the file for every new GPU object. */
+/* Coalesce room allocations and keep file opens out of the initial burst. */
 static void aq_flush(void)
 {
+    static int pending;
+    static unsigned quiet;
     if (aq_saved == aq_n) return;
+    if (pending != aq_n) { pending = aq_n; quiet = 0; }
+    if (++quiet < 30) return;
     char p[1100]; aq_caminho(p, sizeof p);
     FILE* f = pc_fopen(p, "a");
     if (f) {
@@ -685,7 +689,7 @@ static void p8_put(GLuint t, int w, int h)
     }
     p8[p8_n].tex = t; p8[p8_n].w = w; p8[p8_n].h = h; p8_n++; p8_bytes += b;
 }
-static GLuint p8_get(int w, int h)
+static GLuint p8_take(int w, int h)
 {
     for (int i = p8_n - 1; i >= 0; i--)
         if (p8[i].w == w && p8[i].h == h) {
@@ -694,10 +698,36 @@ static GLuint p8_get(int w, int h)
             memmove(&p8[i], &p8[i + 1], (size_t)(--p8_n - i) * sizeof p8[0]);
             return t;
         }
+    return 0;
+}
+static GLuint p8_get(int w, int h)
+{
+    GLuint ready = p8_take(w, h);
+    if (ready) return ready;
     aq_anota('c', GL_RGBA8, w, h);
     return p8_new(w, h);
 }
 static int p8_antigo(void) { static int v = -1; if (v < 0) v = SDL_getenv("RDA_TEXCACHE_POOL") == NULL; return v; }   /* off by default: see above */
+
+/* Reserve common RGBA8 storage a little at a time during the logos. A normal
+   cache entry takes exclusive ownership on first upload, including HD tracking.
+   This is independent of render scale and does not enable eviction recycling. */
+static void warm_room_textures(void)
+{
+    static const struct { int w, h, count; } sizes[] = {
+        {256,256,48}, {128,128,20}, {128,64,8}, {128,256,3}, {64,64,4}
+    };
+    static unsigned group;
+    static int remaining, disabled = -1;
+    if (disabled < 0) disabled = SDL_getenv("RDA_SEM_AQUECE_GL") != NULL || !p8_antigo();
+    if (disabled || group >= sizeof sizes / sizeof sizes[0]) return;
+    const int w = sizes[group].w, h = sizes[group].h;
+    if (!remaining) remaining = sizes[group].count;
+    GLuint tex = p8_new(w,h);
+    p8_put(tex,w,h);
+    if (!--remaining) group++;
+}
+
 static void rtpool_new(int w, int h, GLuint* tex, GLuint* fbo)
 {
     glGenTextures(1, tex);
@@ -762,9 +792,12 @@ static void pools_aquece(void)
             {'t', GL_DEPTH_COMPONENT32F, 256 * scale, 512 * scale, 1},
             {'t', GL_RGBA16F, 64, 512, 8}, {'t', GL_RGBA16F, 256, 256, 2},
             {'t', GL_RGBA16F, 128, 512, 4}, {'t', GL_RGBA16F, 256, 512, 2},
-            {'t', GL_RGBA16F, 128, 384, 2}, {'t', GL_RGBA16F, 128, 320, 1},
             {'t', GL_RGBA16F, 128, 192, 1}, {'t', GL_RGBA16F, 64, 32, 1},
-            {'t', GL_RGBA16F, 64, 448, 1}
+            {'t', GL_RGBA16F, 64, 448, 3},
+            /* First room transition, before any local allocation history exists. */
+            {'t', GL_RGBA16F, 128, 384, 3}, {'t', GL_RGBA16F, 128, 320, 2},
+            {'t', GL_RGBA16F, 64, 288, 1}, {'t', GL_RGBA16F, 64, 96, 1},
+            {'t', GL_RGBA16F, 768, 384, 1}, {'t', GL_RGBA16F, 640, 32, 1}
         };
         for (size_t j = 0; j < sizeof seed / sizeof seed[0]; j++) {
             int missing = seed[j].count;
@@ -1576,7 +1609,7 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
             d8[nd8].tex = e->tex; d8[nd8].w = e->w; d8[nd8].h = e->h; nd8++;
         }
         memset(e, 0, sizeof(*e));
-        if (p8_antigo()) glGenTextures(1, &e->tex);
+        if (p8_antigo()) e->tex = p8_take((int)w,(int)h);
     }
     {
         /* One synchronous decoder/upload on this GL context. Keep the common
@@ -1597,12 +1630,13 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
                 SDL_DestroySurface(sf);
             }
         }
-        if (p8_antigo()) {
+        if (p8_antigo() && !e->tex) {
+            glGenTextures(1, &e->tex);
             glBindTexture(GL_TEXTURE_2D, e->tex);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
         } else {
-            e->tex = p8_get((int)w, (int)h);
+            if (!e->tex) e->tex = p8_get((int)w, (int)h);
             glBindTexture(GL_TEXTURE_2D, e->tex);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px);
@@ -2005,7 +2039,31 @@ static uint32_t memo_gen = 1;
 typedef struct { uint32_t epoch, fbp; int pw, ph, applied, zrow; GLuint tex, fbo; int tw, th; } Reload;   /* zrow: the target's after the reload */
 static Reload reloads[MAX_RELOADS];
 static int nreloads;
-static void blit_color(GLuint src_fbo, GLuint dst_fbo, int w, int h);
+/* Full, same-format RGBA16F copies only. Keep the framebuffer path on
+   older GL contexts and for any operation that scales or converts pixels. */
+typedef void (GLAPIENTRY *CopyImageFn)(GLuint,GLenum,GLint,GLint,GLint,GLint,
+                                      GLuint,GLenum,GLint,GLint,GLint,GLint,GLsizei,GLsizei,GLsizei);
+static void copy_target(GLuint src, GLuint dst, GLuint src_fbo, GLuint dst_fbo, int w, int h)
+{
+    static CopyImageFn copy;
+    static int checked;
+    if (!checked) {
+        GLint major = 0, minor = 0;
+        glGetIntegerv(0x821B, &major);
+        glGetIntegerv(0x821C, &minor);
+        if ((major > 4 || (major == 4 && minor >= 3)) && !SDL_getenv("RDA_LEGACY_BLIT"))
+            copy = (CopyImageFn)SDL_GL_GetProcAddress("glCopyImageSubData");
+        checked = 1;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fbo);
+    glDisable(GL_SCISSOR_TEST);
+    if (copy && src && dst && src != dst) {
+        copy(src, GL_TEXTURE_2D, 0, 0, 0, 0, dst, GL_TEXTURE_2D, 0, 0, 0, 0, w, h, 1);
+    } else
+        glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+}
+
 static void ensure_target(GLuint* tex, GLuint* fbo, int* cw, int* ch, int w, int h);
 
 /* textures deleted while a frame executes stay alive until the next one: its replays still
@@ -2069,7 +2127,7 @@ static void reload_record(const RenderTarget* rt, uint32_t epoch)
     if (nreloads == MAX_RELOADS) return;
     r = &reloads[nreloads++];
     ensure_target(&r->tex, &r->fbo, &r->tw, &r->th, rt->pw, rt->ph);
-    blit_color(rt->fbo, r->fbo, rt->pw, rt->ph);
+    copy_target(rt->tex, r->tex, rt->fbo, r->fbo, rt->pw, rt->ph);
     r->epoch = epoch; r->fbp = rt->fbp; r->pw = rt->pw; r->ph = rt->ph; r->applied = 0; r->zrow = rt->zrow;
 }
 /* replay: put back what the executed frame reloaded up to this point */
@@ -2078,7 +2136,7 @@ static void reload_replay(RenderTarget* rt, uint32_t epoch)
     for (int i = 0; i < nreloads; i++) {
         Reload* r = &reloads[i];
         if (r->applied || r->fbp != rt->fbp || r->epoch > epoch || r->pw != rt->pw || r->ph != rt->ph) continue;
-        blit_color(r->fbo, rt->fbo, rt->pw, rt->ph);
+        copy_target(r->tex, rt->tex, r->fbo, rt->fbo, rt->pw, rt->ph);
         if (r->zrow > rt->zrow) rt->zrow = r->zrow;   /* (the image's rows above it are not known to be 0) */
         r->applied = 1;
         zrow_verify(0);   /* (rt is cur_rt: gs_flush) */
@@ -2211,7 +2269,7 @@ void gs_replay_begin(void)
         src = rt == disp ? img[sti].fbo : fbo;
         if (rt == disp) rt->zrow = rt->vh;   /* (the start image's zero rows are not known; restored after the replay) */
         if (how == FIRST_NONE && (rt == disp || i == disp_end)) how = FIRST_READ;   /* presented */
-        if (how == FIRST_READ) blit_color(src, rt->fbo, rt->pw, rt->ph);
+        if (how == FIRST_READ) copy_target(rt == disp ? img[sti].tex : tex, rt->tex, src, rt->fbo, rt->pw, rt->ph);
         else if (how == FIRST_COVER) {
             int x0 = first[i].x0, y0 = first[i].y0, x1 = first[i].x1, y1 = first[i].y1;
             blit_area(src, rt->fbo, 0, 0, rt->pw, y0);
@@ -2553,19 +2611,17 @@ void gs_flush(void)
                 if (!fb_tex) { glGenTextures(1, &fb_tex); glGenFramebuffers(1, &fb_fbo); }
                 glBindTexture(GL_TEXTURE_2D, fb_tex);
                 glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, srt->pw, srt->ph, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
                 glBindFramebuffer(GL_FRAMEBUFFER, fb_fbo);
                 glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_tex, 0);
                 fb_w = srt->pw; fb_h = srt->ph;
             }
             {
-                glDisable(GL_SCISSOR_TEST);
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, srt->fbo);
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb_fbo);
                 /* o alvo inteiro: o efeito pode ler uma parte da tela diferente da que desenha (a transparência
                    do personagem quando a câmera chega perto lê a imagem de outra faixa da tela). Copiar só a área
                    do lote deixava o resto da cópia sem conteúdo: na NVIDIA isso é lixo da memória de vídeo
                    (blocos roxos/verdes na parte de baixo da tela); no Mesa, preto. */
-                glBlitFramebuffer(0, 0, srt->pw, srt->ph, 0, 0, srt->pw, srt->ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                copy_target(srt->tex, fb_tex, srt->fbo, fb_fbo, srt->pw, srt->ph);
                 glBindFramebuffer(GL_FRAMEBUFFER, srt->fbo);   /* o lote desenha no alvo de novo */
                 glEnable(GL_SCISSOR_TEST);   /* (a tesoura do lote já foi posta acima: gs_flush liga sempre) */
             }
@@ -3172,7 +3228,7 @@ inventario_fim:
             const unsigned tbp = c->tex0 & 0x3FFF;
             const float y0 = fminf(v[0].y, v[1].y), y1 = fmaxf(v[0].y, v[1].y);
             const int cheia = v[0].x == 0 && v[0].y == 0 && v[1].x >= 640 && v[1].y >= 448;   /* (in play: 448 lines) */
-            if (tela == 0 || tela == 6) {   /* (6: RESTART's question, over the list: the port's box) */
+            if (tela <= 0 || tela == 6) {   /* Hide native sprites during the inventory shortcut (-1) too. */
                 if (prim & 0x10) return;
                 if (cheia) {
                     GsContext ctx = *c; ctx.test = 0; ctx.zbuf |= UINT64_C(1) << 32;
@@ -3663,14 +3719,6 @@ static int final_vw, final_vh, final_world;
    para a direita e com a borda direita cortada. gs.c põe os valores antes de pedir o quadro. */
 uint32_t gsgl_disp_dbx, gsgl_disp_dby, gsgl_disp_fbp; int gsgl_disp_h;
 static int final_dbx, final_dby;
-
-static void blit_color(GLuint src_fbo, GLuint dst_fbo, int w, int h)
-{
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst_fbo);
-    glDisable(GL_SCISSOR_TEST);
-    glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-}
 
 static void ensure_target(GLuint* tex, GLuint* fbo, int* cw, int* ch, int w, int h)
 {
@@ -4179,7 +4227,7 @@ void gs_frame_begin(void)
             sti = fin ^ 1;   /* img[fin] may still be presented (a partial frame) */
             ensure_target(&img[sti].tex, &img[sti].fbo, &img[sti].pw, &img[sti].ph, rt->pw, rt->ph);
             gp_mark(GP_REPLAY_START);
-            blit_color(rt->fbo, img[sti].fbo, rt->pw, rt->ph);
+            copy_target(rt->tex, img[sti].tex, rt->fbo, img[sti].fbo, rt->pw, rt->ph);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
         }
         if (rt) { start_fbp = rt->fbp; start_fbw = rt->fbw; start_valid = 1; }
@@ -4233,7 +4281,7 @@ typedef void (GLAPIENTRY *PFN_GetInteger64v_drs)(GLenum, int64_t*);
 static struct {
     int init, ok; PFN_QueryCounter counter; PFN_GetQueryObjectui64v get64; PFN_GetQueryObjectiv geti; PFN_GetInteger64v_drs now;
     GLuint q[16]; int64_t cpu[16]; int used[16], slot;
-    int n, late, over, quiet, wait_s, lenta; uint64_t t0, last_up; double sum, worst; unsigned long lentas0, pulos0;
+    int n, late, late_run, severe_run, over, quiet, wait_s, lenta; uint64_t t0, last_up; double sum, worst; unsigned long lentas0, pulos0;
 } pd;
 static void port_drs_colhe(int s, int wait)
 {
@@ -4246,7 +4294,8 @@ static void port_drs_colhe(int s, int wait)
     {
         const double ms = ((int64_t)t - pd.cpu[s]) / 1e6;
         pd.n++; pd.sum += ms; if (ms > pd.worst) pd.worst = ms;
-        if (ms > 8.0) pd.late++;
+        if (ms > 8.0) { pd.late++; pd.late_run++; } else pd.late_run = 0;
+        if (ms > 24.0) pd.severe_run++; else pd.severe_run = 0;
     }
 }
 static void port_drs_lenta(void)
@@ -4255,7 +4304,7 @@ static void port_drs_lenta(void)
     RenderTarget* rt;
     if (pd.lenta <= 0 || !(rt = rt_find(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10))) return;
     ensure_target(&tex, &fbo, &tw, &th, rt->pw, rt->ph);
-    for (int i = 0; i < pd.lenta; i++) blit_color(rt->fbo, fbo, rt->pw, rt->ph);
+    for (int i = 0; i < pd.lenta; i++) copy_target(rt->tex, tex, rt->fbo, fbo, rt->pw, rt->ph);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 static void port_drs_fim(void);
@@ -4290,38 +4339,43 @@ static void port_drs_fim(void)
     if (!pd.ok || !gsgl_cfg_drs) { port_drs_teto = 8; pd.t0 = 0; pd.over = pd.quiet = 0; return; }
     now = SDL_GetTicksNS();
     if (!pd.t0) {
-        pd.lentas0 = g_logica_lenta; pd.pulos0 = g_gs_frames_skipped;
-        pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0; return;
+        pd.lentas0 = __atomic_load_n(&g_logica_lenta, __ATOMIC_RELAXED); pd.pulos0 = g_gs_frames_skipped;
+        pd.t0 = now; pd.n = pd.late = pd.late_run = pd.severe_run = 0; pd.sum = pd.worst = 0; return;
     }
-    if (now - pd.t0 < 250000000ull) return;
+    if (now - pd.t0 < 180000000ull) return;
     {
         const int cur = (int)g_scale, top = g_config.scale > 0 ? g_config.scale : cur;
         /* late: most frames started behind a full GPU queue AND the game lost frames because of it (slow logic frames
            or frames not drawn). The queue alone is not enough: at the logos and in movies it also reads high with an
            idle, down-clocked GPU, and there nothing is lost. */
-        const unsigned long lentas = g_logica_lenta, pulos = g_gs_frames_skipped;
+        const unsigned long lentas = __atomic_load_n(&g_logica_lenta, __ATOMIC_RELAXED), pulos = g_gs_frames_skipped;
         const unsigned long perdas = (lentas - pd.lentas0) + (pulos - pd.pulos0);
         /* Keep the full second for ordinary load and recovery. A single hitch or
            a busy queue without missed frames must never trigger the fast path. */
-        const int burst = cur > 1 && pd.n >= 8 && pd.late * 4 >= pd.n * 3 && perdas >= 3;
+        /* A room change may fall in the middle of a quiet sampling window. */
+        const int burst = cur > 1 && pd.n >= 6 && perdas >= 3 &&
+                          (pd.late_run >= 6 || pd.late * 4 >= pd.n * 3);
         if (!burst && now - pd.t0 < 1000000000ull) return;
-        const int late = pd.n >= 20 && pd.late * 2 > pd.n && perdas >= 3;
+        const int late = pd.n >= 12 && pd.late * 2 > pd.n && perdas >= 3;
         pd.lentas0 = lentas; pd.pulos0 = pulos;
-        const int quiet = pd.n >= 20 && pd.late * 20 <= pd.n && pd.sum / pd.n < 2.0;
+        const int quiet = !perdas && pd.n >= 20 && pd.late * 20 <= pd.n && pd.sum / pd.n < 2.0;
         if (SDL_getenv("RDA_DRS_LOG")) host_log("gs: drs %dx: fila %d de %d atrasados, média %.1f, pior %.1f, perdas %lu\n", cur, pd.late, pd.n, pd.n ? pd.sum / pd.n : 0.0, pd.worst, perdas);
         if (late) { pd.quiet = 0; pd.over++; } else { pd.over = 0; pd.quiet = quiet ? pd.quiet + 1 : 0; }
         if ((burst || pd.over >= 2) && cur > 1) {
             if (pd.last_up && now - pd.last_up < 10000000000ull) { pd.wait_s = pd.wait_s * 2 > 240 ? 240 : pd.wait_s * 2; }
-            port_drs_teto = cur - 1; pd.over = 0; pd.quiet = 0;
+            /* Avoid resampling every render target twice in a burst. Keep 2x
+               as the floor for a double step and require consecutive GPU stalls. */
+            const int next = cur >= 4 && burst && pd.severe_run >= 5 ? cur - 2 : cur - 1;
+            port_drs_teto = next; pd.over = 0; pd.quiet = 0;
             host_log("gs: resolução dinâmica %dx -> %dx (GPU atrasada: %d de %d quadros, fila média %.1f ms, pior %.1f ms; %lu quadros perdidos)\n",
-                     cur, cur - 1, pd.late, pd.n, pd.sum / pd.n, pd.worst, perdas);
+                     cur, next, pd.late, pd.n, pd.sum / pd.n, pd.worst, perdas);
         } else if (cur < top && pd.quiet >= pd.wait_s) {
             port_drs_teto = cur + 1; pd.quiet = 0; pd.last_up = now;
             host_log("gs: resolução dinâmica %dx -> %dx (GPU folgada há %d s)\n", cur, cur + 1, pd.wait_s);
         }
         if (port_drs_teto >= top) port_drs_teto = 8;   /* at the ceiling: the configured scale applies as is */
     }
-    pd.t0 = now; pd.n = pd.late = 0; pd.sum = pd.worst = 0;
+    pd.t0 = now; pd.n = pd.late = pd.late_run = pd.severe_run = 0; pd.sum = pd.worst = 0;
 }
 
 /* the GPU has at most the last executed frame or image left to do (waiting up to wait_ns): one
@@ -4356,6 +4410,7 @@ void gs_frame_executed(int interpolate, int direct_present)
         if (e && nerr++ < 10) host_log("gl error 0x%x in frames %llu..%llu\n", e, (unsigned long long)(frame_no > 63 ? frame_no - 63 : 1), (unsigned long long)frame_no + 1);
     }
     frame_no++;
+    if (frame_no > 150 && frame_no <= 240) warm_room_textures();
     if (frame_no == 150) pools_aquece();   /* port do Dead Aim: nos logos, com resolução e margens já definidas */
     rt = rt_find(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10);
     final_world = rt && (target_draws[rt->fbp] & DRAW_WORLD);
@@ -4372,7 +4427,7 @@ void gs_frame_executed(int interpolate, int direct_present)
         if (start_valid && sti == fin) fin ^= 1;   /* the start image stays for the replays */
         ensure_target(&img[fin].tex, &img[fin].fbo, &img[fin].pw, &img[fin].ph, rt->pw, rt->ph);
         gp_mark(GP_FINAL_COPY);
-        blit_color(rt->fbo, img[fin].fbo, rt->pw, rt->ph);
+        copy_target(rt->tex, img[fin].tex, rt->fbo, img[fin].fbo, rt->pw, rt->ph);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         fin_fresh = 1; fin_fbp = rt->fbp; fin_fbw = rt->fbw;
         final_vw = rt->vw; final_vh = rt->vh;

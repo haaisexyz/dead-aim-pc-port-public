@@ -2116,7 +2116,7 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
             const float fs = (i==INV_MAIN_MENU?9.5f:10.5f)*s, esp=(i==INV_MAIN_MENU?1.45f:2.8f)*s;
             const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
             const bool atual = foco == 0 ? g_inv_menu == i : i == pagina;
-            const float sel = anima(ImGui::GetID(nomes[i]), atual ? (foco == 0 ? 1.0f : 0.55f) : (rato == i ? 0.35f : 0.0f), 18.0f);
+            const float sel = anima(ImGui::GetID(nomes[i]), rato == i ? 1.0f : atual ? (foco == 0 ? 1.0f : 0.55f) : 0.0f, 18.0f);
             const MenuBox box=inventory_row(i);
             const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
             if (sel > 0.01f)

@@ -1655,7 +1655,7 @@ static void inv_pai_gancho(Ctx* c)
     if (s_inv_menu >= 0 && foco == 0)
     {   // Menu Select: the entry, then the game's decide (ITEM goes into the columns, MAP / FILE / OPTION open, EXIT closes)
         if(s_inv_menu==INV_MAIN_MENU){
-            main_row=0;
+            main_row=1; // Keep the visible selection on MAIN MENU while the native cursor routes through OPTION.
             inv_return_at=g_vsync_count;
             inv_return_phase=1;
             s_inv_menu=3; // OPTION
@@ -1664,7 +1664,7 @@ static void inv_pai_gancho(Ctx* c)
         if (ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 21);
         s_inv_menu = -1;
     }
-    g_inv_foco = foco; g_inv_pagina = pagina; g_inv_menu = main_row ? INV_MAIN_MENU : (int)rd32(o + 0x7B0);
+    g_inv_foco = foco; g_inv_pagina = pagina; g_inv_menu = (main_row || inv_return_phase==1) ? INV_MAIN_MENU : (int)rd32(o + 0x7B0);
     { static int lg = -1; if (lg < 0) lg = getenv("RDA_INV_LOG") != NULL;
       extern volatile int g_inv_mouse, g_inv_pisos_n; extern volatile float g_inv_pisos_y[8];
       if (lg && g_vsync_count % 20 == 0) fprintf(stderr, "[inv] v%lu foco %d pagina %d pisos %d (%.0f %.0f %.0f) rato %X topo %d\n", g_vsync_count, foco, pagina, g_inv_pisos_n, g_inv_pisos_y[0], g_inv_pisos_y[1], g_inv_pisos_y[2], g_inv_mouse, g_inv_vtopo); }
