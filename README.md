@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.2.0)**
+**[English](#english) · [Português](#português) · [Version 1.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.0)**
 
-> **✅ VERSION 1.2 — 38 ACHIEVEMENTS AND CAMPAIGN TRACKING**
+> **✅ VERSION 1.3 — REDESIGNED MENUS AND KEY REBINDING**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.2 — 38 CONQUISTAS E ESTATÍSTICAS DE CAMPANHA**
+> **✅ VERSÃO 1.3 — MENUS REDESENHADOS E TECLAS CONFIGURÁVEIS**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.2
+### Installing version 1.3
 
-1. Download [**DeadAimPort-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0/DeadAimPort-1.2.0.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.3.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.0/DeadAimPort-1.3.0.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -47,9 +47,9 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
 
-### In development (after version 1.2)
+### What's new in version 1.3
 
-These changes are in the source code and will reach players in the next release (the launcher's **UPDATE NOW** offers it once it is out).
+Players on version 1.2 get this version from the launcher's **UPDATE NOW** button.
 
 - **Redesigned modern menus.** New title screen, options, inventory and in-game menus with mouse support, grouped settings and a consistent look.
 - **Key and mouse rebinding.** A new KEYBINDS screen lets you assign keyboard keys and mouse buttons to movement, combat and interaction actions, clear them or restore the defaults. Changes are saved automatically.
@@ -201,9 +201,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.2
+### Instalação da versão 1.3
 
-1. Baixe [**DeadAimPort-1.2.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.2.0/DeadAimPort-1.2.0.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.3.0.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.0/DeadAimPort-1.3.0.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -228,9 +228,9 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
 
-### Em desenvolvimento (depois da versão 1.2)
+### Novidades da versão 1.3
 
-Estas mudanças já estão no código-fonte e chegam aos jogadores na próxima release (o **UPDATE NOW** do launcher a oferece quando sair).
+Quem está na versão 1.2 recebe esta versão pelo botão **UPDATE NOW** do launcher.
 
 - **Menus modernos redesenhados.** Nova tela de título, opções, inventário e menus do jogo com mouse, ajustes agrupados e visual unificado.
 - **Teclas e botões do mouse configuráveis.** A nova tela KEYBINDS permite trocar as teclas e os botões do mouse de movimento, combate e interação, limpar ou restaurar o padrão. Tudo é salvo automaticamente.
