@@ -2833,7 +2833,7 @@ static void draw_inventory_native(GsContext* ctx, uint64_t prim)
     inventory_panel(ctx, prim, 20, 34, 621, 337, 0x1C1E20);
     inventory_gradient(ctx, prim, 21, 35, 620, 336, 0x101113, 0x0A0B0C);
     const float panels[][4] = {
-        {26,74,111,247}, {116,72,246,324}, {251,72,336,324},
+        {26,74,111,277}, {116,72,246,324}, {251,72,336,324},
         {340,72,425,324}, {432,77,612,171}, {438,191,605,367}
     };
     for (unsigned i = 0; i < sizeof panels / sizeof panels[0]; ++i) {
@@ -2850,8 +2850,8 @@ static void draw_inventory_view_native(GsContext* ctx, uint64_t prim, int mapa)
     inventory_gradient(ctx, prim, 0, 0, 640, 480, 0x0F1112, 0x060708);
     inventory_panel(ctx, prim, 20, 34, 621, 345, 0x1C1E20);
     inventory_gradient(ctx, prim, 21, 35, 620, 344, 0x101113, 0x0A0B0C);
-    inventory_panel(ctx, prim, 26, 74, 111, 247, 0x23262A);
-    inventory_gradient(ctx, prim, 27, 75, 110, 246, 0x131518, 0x0B0C0E);
+    inventory_panel(ctx, prim, 26, 74, 111, 277, 0x23262A);
+    inventory_gradient(ctx, prim, 27, 75, 110, 276, 0x131518, 0x0B0C0E);
     inventory_panel(ctx, prim, 116, 72, 606, 332, 0x23262A);
     inventory_panel(ctx, prim, 117, 73, 605, 331, 0x050607);
     if (mapa) {
@@ -2908,7 +2908,7 @@ static void draw_inventory_panels(const GsContext* source, uint64_t prim)
     inventory_gradient(&ctx,prim,0,0,640,480,0x121B1B,0x030505);
     inventory_panel(&ctx,prim,20,34,621,337,0x26302E);
     inventory_gradient(&ctx,prim,21,35,620,336,0x141C1B,0x090D0D);
-    const float menu[4] = {26,74,111,247};
+    const float menu[4] = {26,74,111,277};
     inventory_box(&ctx,prim,menu,0);
     const float panels[][4] = {
         {30,80,107,243}, {116,72,246,324}, {251,72,336,324},
@@ -2934,8 +2934,8 @@ static void draw_pega_panels(const GsContext* source, uint64_t prim)
     inventory_gradient(&ctx, prim, 0, 0, 640, 480, 0x0F1112, 0x060708);
     inventory_panel(&ctx, prim, 20, 34, 621, 345, 0x1C1E20);
     inventory_gradient(&ctx, prim, 21, 35, 620, 344, 0x101113, 0x0A0B0C);
-    inventory_panel(&ctx, prim, 26, 74, 111, 247, 0x23262A);
-    inventory_gradient(&ctx, prim, 27, 75, 110, 246, 0x131518, 0x0B0C0E);
+    inventory_panel(&ctx, prim, 26, 74, 111, 277, 0x23262A);
+    inventory_gradient(&ctx, prim, 27, 75, 110, 276, 0x131518, 0x0B0C0E);
     inventory_panel(&ctx, prim, 116, 72, 612, 332, 0x23262A);
     inventory_panel(&ctx, prim, 117, 73, 611, 331, 0x050607);
     inventory_gradient(&ctx, prim, 29, 376, 613, 460, 0x121315, 0x0B0C0D);

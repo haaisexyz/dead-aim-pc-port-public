@@ -47,6 +47,15 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
 
+### In development (after version 1.2)
+
+These changes are in the source code and will reach players in the next release (the launcher's **UPDATE NOW** offers it once it is out).
+
+- **Redesigned modern menus.** New title screen, options, inventory and in-game menus with mouse support, grouped settings and a consistent look.
+- **Key and mouse rebinding.** A new KEYBINDS screen lets you assign keyboard keys and mouse buttons to movement, combat and interaction actions, clear them or restore the defaults. Changes are saved automatically.
+- **Title confirm sound.** Starting from the title now fires an original, synthesized pistol shot (`tools/tiro_titulo.py`). It contains no game data.
+- Achievements, campaign statistics and the developer diagnostics were extended.
+
 ### What's new in version 1.2
 
 - **38 local achievements.** Open Achievements from the title screen or F1 to filter goals, check progress and see unlock dates and lifetime stats. Notifications queue during play. Cheats and developer mode disable new unlocks for the session.
@@ -218,6 +227,15 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Em desenvolvimento (depois da versão 1.2)
+
+Estas mudanças já estão no código-fonte e chegam aos jogadores na próxima release (o **UPDATE NOW** do launcher a oferece quando sair).
+
+- **Menus modernos redesenhados.** Nova tela de título, opções, inventário e menus do jogo com mouse, ajustes agrupados e visual unificado.
+- **Teclas e botões do mouse configuráveis.** A nova tela KEYBINDS permite trocar as teclas e os botões do mouse de movimento, combate e interação, limpar ou restaurar o padrão. Tudo é salvo automaticamente.
+- **Som de confirmação no título.** Começar pelo título agora dispara um tiro de pistola original, sintetizado (`tools/tiro_titulo.py`). Não contém dados do jogo.
+- Conquistas, estatísticas da campanha e diagnósticos do modo dev foram ampliados.
 
 ### Novidades da versão 1.2
 

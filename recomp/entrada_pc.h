@@ -18,11 +18,12 @@ enum {
 };
 extern volatile unsigned int g_pc_menu_held, g_pc_menu_pressed;
 extern volatile unsigned int g_pc_abre_menu;
-enum { PC_MOUSE_BUTTONS = 4 };
+enum { PC_MOUSE_BUTTONS = 5 };
+int pc_bind_mouse_set(int action,int button);
 void pc_bind_mouse(unsigned por_botao[PC_MOUSE_BUTTONS]);
 int pc_bind_le(int acao);
 int pc_bind_muda(int acao, unsigned vk);
-void pc_bind_restaura(void);
+int pc_bind_restaura(void);
 #ifdef __cplusplus
 }
 #endif

@@ -45,6 +45,7 @@ static void hud_blend(const ImDrawList*, const ImDrawCmd*)
 }
 
 static ImFont* g_hud_font;    // Bahnschrift (Windows 10+), falls back to the menu font
+static ImFont* g_hud_serif;
 static ImFont* g_hud_bold;    // Segoe UI Bold for the large ammunition count
 
 // ECG trace, phase 0..1: P wave, QRS complex and T wave.
@@ -86,7 +87,7 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
     const float s = fminf(h / 1080.0f, w / 1600.0f)*(hud_size/100.f);
     const float inset = 44.0f*s;
     ImFont* font = g_hud_font ? g_hud_font : ImGui::GetFont();
-    ImFont* bold = g_hud_bold ? g_hud_bold : font;
+    ImFont* bold = g_hud_serif ? g_hud_serif : (g_hud_bold ? g_hud_bold : font);
     const ImU32 ink = IM_COL32(236,230,214,255), muted = IM_COL32(176,170,156,230), faint = IM_COL32(120,116,106,200);
     const ImU32 amber = IM_COL32(242,182,84,255), red = IM_COL32(236,84,72,255);
     const ImU32 condition_color = hud->condition == 0 ? IM_COL32(124,214,120,255) :
@@ -110,15 +111,6 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
         for (const char* c = value; *c; ++c, ++n) { one[0] = *c; total += f->CalcTextSizeA(size*s, FLT_MAX, 0, one).x; }
         return total + (n > 1 ? (n-1)*spacing*s : 0);
     };
-    auto glass = [&](float x0, float y0, float x1, float y1, ImU32 accent) {
-        // Smoked glass panel: darker at the bottom, with a thin accent along the top edge.
-        d->AddRectFilledMultiColor({x0,y0},{x1,y1}, alpha(IM_COL32(18,22,22,150)), alpha(IM_COL32(18,22,22,150)),
-                                   alpha(IM_COL32(6,8,8,205)), alpha(IM_COL32(6,8,8,205)));
-        d->AddRect({x0,y0},{x1,y1}, alpha(IM_COL32(255,255,255,26)), 0, 0, s);
-        d->AddRectFilled({x0,y0},{x0+(x1-x0)*0.32f,y0+2*s}, alpha(accent));
-        d->AddRectFilled({x0+(x1-x0)*0.32f,y0},{x1,y0+s}, alpha(accent, 0.25f));
-    };
-
     // ---- ammunition, bottom right ----
     static unsigned capacity[8];
     const unsigned slot = hud->weapon < 8 ? hud->weapon : 0;
@@ -126,7 +118,7 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
     const unsigned cap = capacity[slot] ? capacity[slot] : 1;
     const bool empty = hud->loaded == 0;
     const bool low = !empty && cap >= 4 && hud->loaded*4 <= cap;
-    const float pulse = 0.55f + 0.45f*sinf(seconds*7.0f);
+    const float pulse = 0.78f + 0.22f*sinf(seconds*7.0f);
     const ImU32 count_color = empty ? red : low ? amber : ink;
 
     char loaded[12], reserve[20];
@@ -134,54 +126,68 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
     if (hud->reserve == UINT16_MAX) snprintf(reserve,sizeof reserve,"INF");
     else snprintf(reserve,sizeof reserve,"%u",hud->reserve);
     const float right = w - inset, bottom = h - inset;
-    const float panel_w = 300*s, panel_h = 118*s;
-    const float px0 = right - panel_w, py0 = bottom - panel_h;
-    glass(px0, py0, right, bottom, count_color);
-
-    text(font, px0+18*s, py0+12*s, 17, alpha(muted), hud->weapon < 8 ? k_weapon_names[hud->weapon] : "WEAPON", 3.0f);
-    const float big = 66, small = 30;
-    const float reserve_w = width(font, small, reserve);
-    const float count_w = width(bold, big, loaded);
-    const float rx = right - 20*s - reserve_w;
-    text(font, rx, py0+46*s, small, alpha(muted), reserve);
-    text(font, rx - 20*s, py0+46*s, small, alpha(faint), "/");
-    text(bold, rx - 32*s - count_w, py0+18*s, big, alpha(count_color, empty ? pulse : 1), loaded);
-
-    // Magazine: one pip per round up to 30, otherwise a continuous bar.
-    const float mx0 = px0+18*s, mx1 = right-20*s, my = bottom-16*s;
-    if (cap <= 30) {
-        const float gap = 3*s, pip = ((mx1-mx0) - gap*(cap-1)) / cap;
-        for (unsigned i = 0; i < cap; ++i) {
-            const float x = mx0 + i*(pip+gap);
-            const bool full = i < hud->loaded;
-            d->AddRectFilled({x,my-7*s},{x+pip,my}, alpha(full ? count_color : IM_COL32(255,255,255,30)), 1.0f*s);
+    // Free-standing counter, with a feathered shadow behind the type.
+    const float big = 68, small = 34;
+    const float rx = right - width(bold,small,reserve);
+    const float lx = rx - 32*s - width(bold,big,loaded);
+    const char* weapon = hud->weapon < 8 ? k_weapon_names[hud->weapon] : "WEAPON";
+    const float wx = right - width(font,18,weapon,2);
+    const float left = fminf(wx,lx);
+    const ImU32 shade = alpha(IM_COL32(0,0,0,138));
+    d->AddRectFilledMultiColor({left-80*s,bottom-140*s},{w*1.f,bottom-50*s},0,0,shade,0);
+    d->AddRectFilledMultiColor({left-80*s,bottom-50*s},{w*1.f,h*1.f},0,shade,0,0);
+    text(font,wx,bottom-100*s,18,alpha(ink),weapon,2);
+    text(bold,lx,bottom-89*s,big,alpha(count_color,empty ? pulse : 1),loaded);
+    d->AddLine({rx-24*s,bottom-24*s},{rx-8*s,bottom-63*s},alpha(muted),2*s);
+    text(bold,rx,bottom-55*s,small,alpha(ink,.88f),reserve);
+    // Brass cartridges with a separate rim. High-capacity magazines use a single strip.
+    const float pitch = fminf(12.f,210.f/cap)*s;
+    for (unsigned i=0; i<(cap>30 ? 1u : cap); ++i) {
+        const float x = right - (i+.5f)*pitch;
+        const ImU32 brass = alpha(empty ? red : low ? amber : IM_COL32(218,193,142,255));
+        if (cap>30) {
+            d->AddRectFilled({right-180*s,bottom-6*s},{right,bottom},alpha(faint));
+            d->AddRectFilled({right-180*s*hud->loaded/cap,bottom-6*s},{right,bottom},brass);
+        } else {
+            const float r = pitch*.30f;
+            const ImU32 metal = i<hud->loaded ? brass : alpha(faint,.55f);
+            d->AddRectFilled({x-r,bottom-15*s},{x+r,bottom-3*s},metal,r,ImDrawFlags_RoundCornersTop);
+            d->AddRectFilled({x-r,bottom-2*s},{x+r,bottom},metal);
+            if (i<hud->loaded) d->AddLine({x+r*.52f,bottom-12*s},{x+r*.52f,bottom-4*s},shade,s);
         }
-    } else {
-        d->AddRectFilled({mx0,my-6*s},{mx1,my}, alpha(IM_COL32(255,255,255,30)), 2*s);
-        d->AddRectFilled({mx0,my-6*s},{mx0+(mx1-mx0)*hud->loaded/(float)cap,my}, alpha(count_color), 2*s);
     }
-    if (hud->flags & HUD_RELOADING) {
-        text(font, px0+18*s, py0+44*s, 20, alpha(amber), "RELOADING", 1.0f);
-    } else if (empty && hud->reserve) {
-        text(font, px0+18*s, py0+44*s, 22, alpha(red, pulse), "RELOAD", 2.0f);
-        text(font, px0+18*s, py0+70*s, 16, alpha(muted), "[R]", 1.0f);
+    if ((hud->flags & HUD_RELOADING) || (empty && hud->reserve)) {
+        const bool busy = hud->flags & HUD_RELOADING;
+        const char* msg = busy ? "RELOADING" : "RELOAD";
+        text(font,right-width(font,21,msg,2),bottom-130*s,21,busy ? alpha(amber) : alpha(red,pulse),msg,2);
     }
 
-    // ---- condition, bottom left: animated ECG ----
-    const float ex0 = inset, ey1 = bottom, ex1 = ex0 + 300*s, ey0 = ey1 - 118*s;
-    glass(ex0, ey0, ex1, ey1, condition_color);
+    // Pocket ECG inspired by the inventory monitor.
+    const float ex0=inset, ex1=inset+218*s, ey0=bottom-114*s, ey1=bottom-43*s;
+    auto bezel = [&](float pad, ImU32 color) {
+        d->AddRectFilled({ex0+pad*s,ey0+pad*s},{ex1-pad*s,ey1-pad*s},alpha(color),(24-pad)*s);
+    };
+    bezel(-2,IM_COL32(0,0,0,190));
+    bezel(0,IM_COL32(83,81,76,255));
+    bezel(2,IM_COL32(24,24,23,255));
+    bezel(5,IM_COL32(62,61,56,255));
+    bezel(6,IM_COL32(3,8,7,242));
+    d->AddLine({ex0+25*s,ey0+s},{ex1-25*s,ey0+s},alpha(ink,.55f),s);
     const char* condition = hud->condition==0 ? "FINE" : hud->condition==1 ? "CAUTION" : hud->health ? "DANGER" : "CRITICAL";
-    text(font, ex0+18*s, ey0+12*s, 17, alpha(muted), "CONDITION", 3.0f);
-    const float cw = width(font, 22, condition, 2.0f);
-    text(font, ex1-18*s-cw, ey0+10*s, 22, alpha(condition_color, hud->condition >= 2 ? pulse : 1), condition, 2.0f);
-    const float gx0 = ex0+18*s, gx1 = ex1-18*s, gy0 = ey0+44*s, gy1 = ey1-14*s, mid = (gy0+gy1)*0.5f+8*s;
-    for (int i = 1; i < 6; ++i) {
-        const float x = gx0 + (gx1-gx0)*i/6.0f;
-        d->AddLine({x,gy0},{x,gy1}, alpha(IM_COL32(120,200,120,22)), s);
+    const float cw = width(bold,34,condition,2);
+    text(bold,(ex0+ex1-cw)*.5f,bottom-38*s,34,alpha(condition_color,hud->condition>=2 ? .65f+.35f*pulse : 1),condition,2);
+    const float gx0=ex0+15*s,gx1=ex1-15*s,gy0=ey0+10*s,gy1=ey1-10*s,mid=(gy0+gy1)*.5f+5*s;
+    const ImU32 grid=alpha(IM_COL32(110,153,127,34));
+    for(int i=1;i<15;++i) {
+        float x=gx0+(gx1-gx0)*i/15;
+        d->AddLine({x,gy0},{x,gy1},grid,s);
     }
-    d->AddLine({gx0,mid},{gx1,mid}, alpha(IM_COL32(120,200,120,22)), s);
+    for(int i=1;i<4;++i) {
+        float y=gy0+(gy1-gy0)*i/4;
+        d->AddLine({gx0,y},{gx1,y},grid,s);
+    }
     const float bpm = hud->condition == 0 ? 68 : hud->condition == 1 ? 96 : 128;
-    const float beats = 2.2f;                       // beats visible across the trace
+    const float beats = 1.65f;                       // beats visible across the trace
     const float sweep = fmodf(seconds*bpm/60.0f/beats, 1.0f);
     const float amp = (gy1-gy0)*0.46f*(hud->health ? 0.75f + hud->health*0.0025f : 0.0f);
     const int n = 140;
@@ -191,11 +197,14 @@ extern "C" void imgui_draw_hud(const PortHud* hud, int w, int h)
         // A sweeping monitor: the newest sample is at the write head, older ones fade out.
         float age = sweep - u; if (age < 0) age += 1;
         const ImVec2 q(gx0 + (gx1-gx0)*u, mid - hud_ecg(fmodf(u*beats, 1.0f))*amp);
-        if (i && age > 0.015f) d->AddLine(prev, q, alpha(condition_color, fmaxf(0, 1 - age*1.15f)), 2.0f*s);
+        if (i && age > 0.015f) {
+            d->AddLine(prev,q,alpha(condition_color,.16f*(1-age)),6*s);
+            d->AddLine(prev,q,alpha(condition_color,1-.82f*age),2*s);
+        }
         prev = q;
     }
     const float head_x = gx0 + (gx1-gx0)*sweep;
-    d->AddCircleFilled({head_x, mid - hud_ecg(fmodf(sweep*beats,1.0f))*amp}, 3.2f*s, alpha(IM_COL32(255,255,255,230)));
+    d->AddCircleFilled({head_x, mid - hud_ecg(fmodf(sweep*beats,1.0f))*amp}, 2.2f*s, alpha(condition_color));
 
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
@@ -221,7 +230,7 @@ static const ImVec4 ACENTO_VIVO(0.80f, 0.17f, 0.14f, 1.0f);  // the same red, ho
 static const ImVec4 TEXTO(0.88f, 0.87f, 0.84f, 1.0f);        // slightly desaturated white
 static const ImVec4 APAGADO(0.52f, 0.52f, 0.50f, 1.0f);
 static const ImVec4 PAINEL(0.032f, 0.035f, 0.038f, 0.94f);
-static const ImVec4 F1_AZUL(0.24f, 0.60f, 0.91f, 1);
+static const ImVec4 F1_ACENTO(0.98f, 0.32f, 0.27f, 1);
 static const ImVec4 F1_FUNDO(0.078f, 0.080f, 0.085f, 1);
 static const ImVec4 F1_PAINEL(0.067f, 0.069f, 0.073f, 1);
 static const ImVec4 F1_BORDA(0.20f, 0.21f, 0.22f, 1);
@@ -343,7 +352,9 @@ static void f1_salva_layout()
 static int* g_som_on;              // config ui_sons
 static int* g_som_vol;             // master volume 0..100
 #ifndef MENU_TESTE
-static unsigned char g_wav[3][44 + 2 * 2400];
+static const int award_samples=33600;
+static unsigned char g_wav[4][44 + 2 * award_samples];
+extern "C" void ui_audio_config(int* on,int* volume){g_som_on=on;g_som_vol=volume;}
 static void wav_monta(unsigned char* w, int amostras, float f0, float f1, float dur, float amp)
 {
     const int sr = 48000, bytes = amostras * 2;
@@ -372,15 +383,28 @@ extern "C" void ui_som(int tipo)   // 0 = move / hover, 1 = change / confirm, 2 
         wav_monta(g_wav[0], 2400, 2300, 1900, 0.018f, 0.22f);
         wav_monta(g_wav[1], 2400, 1250, 1600, 0.040f, 0.30f);
         wav_monta(g_wav[2], 2400, 900, 640, 0.045f, 0.28f);
+        // Three overlapping soft tones, with a short octave shimmer.
+        wav_monta(g_wav[3],award_samples,0,0,.7f,0);
+        short* pcm=(short*)(g_wav[3]+44);
+        for(int i=0;i<award_samples;i++){
+            float t=i/48000.f;
+            auto note=[&](float delay,float hz){
+                float u=fmaxf(0,t-delay),phase=6.2831853f*hz*u;
+                return (sinf(phase)+.16f*sinf(2*phase)*expf(-14*u))*
+                    (1-expf(-220*u))*expf(-7*u);
+            };
+            float v=.52f*note(0,587.33f)+.43f*note(.073f,880)+.39f*note(.14f,1174.66f);
+            pcm[i]=(short)(30000*v*fminf(1,(.7f-t)*35));
+        }
     }
-    if ((g_som_on && !*g_som_on) || tipo < 0 || tipo > 2) return;
+    if ((g_som_on && !*g_som_on) || tipo < 0 || tipo > 3) return;
     // master volume: scale a copy (PlaySound plays the buffer as is)
-    static unsigned char tocando[44 + 2 * 2400];
+    static unsigned char tocando[44 + 2 * award_samples];
     const float v = g_som_vol ? fminf(1, fmaxf(0, *g_som_vol / 100.0f)) : 1.0f;
     if (v <= 0.001f) return;
     memcpy(tocando, g_wav[tipo], 44);
     const short* a = (const short*)(g_wav[tipo] + 44); short* b = (short*)(tocando + 44);
-    for (int i = 0; i < 2400; i++) b[i] = (short)(a[i] * v);
+    for (int i = 0; i < (tipo==3?award_samples:2400); i++) b[i] = (short)(a[i] * v);
     PlaySoundA((const char*)tocando, NULL, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
 #else
     (void)tipo;
@@ -451,6 +475,8 @@ extern "C" int imgui_inicia(void* hwnd)
         char f2[MAX_PATH + 32];
         snprintf(f2, sizeof f2, "%sbahnschrift.ttf", dir);
         if (GetFileAttributesA(f2) != INVALID_FILE_ATTRIBUTES) g_hud_font = io.Fonts->AddFontFromFileTTF(f2, 18.0f);
+        snprintf(f2, sizeof f2, "%sgeorgiab.ttf", dir);
+        if (GetFileAttributesA(f2) != INVALID_FILE_ATTRIBUTES) g_hud_serif = io.Fonts->AddFontFromFileTTF(f2, 18.0f);
         snprintf(f2, sizeof f2, "%ssegoeuib.ttf", dir);
         if (GetFileAttributesA(f2) != INVALID_FILE_ATTRIBUTES) g_hud_bold = io.Fonts->AddFontFromFileTTF(f2, 18.0f);
         snprintf(f2, sizeof f2, "%sseguisb.ttf", dir);
@@ -596,7 +622,7 @@ static bool chave(const char* id, int* v)
     ImDrawList* d = ImGui::GetWindowDrawList();
     const float size = 9 * g_s;
     const ImVec2 a(p.x + 3 * g_s, p.y + (fh - size) * 0.5f), b(a.x + size, a.y + size);
-    d->AddRectFilled(a, b, cor(*v ? F1_AZUL : F1_BORDA));
+    d->AddRectFilled(a, b, cor(*v ? F1_ACENTO : F1_BORDA));
     d->AddRect(a, b, cor(hov || foc ? TEXTO : F1_BORDA));
     d->AddText(ImVec2(b.x + 9 * g_s, p.y + (fh - ImGui::GetFontSize()) * 0.5f),
                cor(*v ? TEXTO : F1_SECUNDARIO), *v ? "On" : "Off");
@@ -645,9 +671,11 @@ static void grupo(const char* titulo)
     if (g_buscando) return;
     if (g_simples) { ImGui::SeparatorText(titulo); return; }
     ImGui::PushStyleVar(ImGuiStyleVar_SeparatorTextBorderSize, 1.0f);
+    ImGui::Dummy(ImVec2(0,5*g_s));
     ImGui::PushStyleColor(ImGuiCol_Separator, F1_BORDA);
+    ImGui::PushStyleColor(ImGuiCol_Text, F1_ACENTO);
     ImGui::SeparatorText(titulo);
-    ImGui::PopStyleColor();
+    ImGui::PopStyleColor(2);
     ImGui::PopStyleVar();
 }
 
@@ -676,7 +704,7 @@ static bool linha(const char* rotulo, const char* ajuda)
         return true;
     }
     if (g_buscando) g_busca_hits++;
-    const float pad = 2.5f * g_s;
+    const float pad = 7.f * g_s;
     ImGui::TableNextRow(0, ImGui::GetFrameHeight() + 2 * pad);
     ImGui::TableSetColumnIndex(0);
     g_row_y0 = ImGui::GetCursorScreenPos().y;
@@ -685,14 +713,14 @@ static bool linha(const char* rotulo, const char* ajuda)
     ImGui::AlignTextToFramePadding();
     if (g_buscando && g_busca_cat_nome)
     {   // which category the match lives in
-        ImGui::PushStyleColor(ImGuiCol_Text, F1_AZUL);
+        ImGui::PushStyleColor(ImGuiCol_Text, F1_ACENTO);
         ImGui::TextUnformatted(g_busca_cat_nome);
         ImGui::PopStyleColor();
         ImGui::SameLine(0, 8 * g_s);
         ImGui::TextDisabled("\xE2\x80\xBA");
         ImGui::SameLine(0, 8 * g_s);
     }
-    ImGui::TextUnformatted(rotulo);
+    ImGui::TextWrapped("%s",rotulo);
     ImGui::TableSetColumnIndex(1);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + pad);
     ImGui::SetNextItemWidth(-12 * g_s);
@@ -711,7 +739,7 @@ static void fim_linha(void)
     }
     const bool foc = ImGui::IsItemFocused() || ImGui::IsItemActive();
     ImGui::PopID();
-    const float y1 = ImGui::GetItemRectMax().y + 5 * g_s;
+    const float y1 = ImGui::GetItemRectMax().y + 7 * g_s;
     const ImVec2 wp = ImGui::GetWindowPos();
     const float ww = ImGui::GetWindowWidth();
     const bool hov = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
@@ -721,12 +749,12 @@ static void fim_linha(void)
     if (t > 0.01f)
     {   // a flat band behind the row and a red edge at its left
         ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, ImGui::GetColorU32(ImVec4(1, 1, 1, (foc ? 0.055f : 0.040f) * t)));
-        d->AddRectFilled(ImVec2(wp.x + 2 * g_s, g_row_y0 + 4 * g_s), ImVec2(wp.x + 4.5f * g_s, y1 - 4 * g_s), cor(F1_AZUL, t));
+        d->AddRectFilled(ImVec2(wp.x + 2 * g_s, g_row_y0 + 4 * g_s), ImVec2(wp.x + 4.5f * g_s, y1 - 4 * g_s), cor(F1_ACENTO, t));
     }
     if (hov || foc) { if (g_row_help && (hov || !g_ajuda)) { g_ajuda = g_row_help; g_ajuda_titulo = g_row_label; } }
 }
 
-// Slider with a blue track, square thumb and value box.
+// Slider with a red track, square thumb and value box.
 // Drag or click anywhere on the track; the mouse wheel and, with the row focused, the arrow keys step it.
 static bool deslizante(const char* id, float* v, float a, float b, bool inteiro, const char* fmt)
 {
@@ -764,7 +792,7 @@ static bool deslizante(const char* id, float* v, float a, float b, bool inteiro,
     const float t = anima(ImGui::GetItemID(), act ? 1.0f : hov || foc ? 0.6f : 0.0f, 18.0f);
     const float th = 4 * g_s;
     d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(tx1, my + th * 0.5f), cor(ImVec4(1, 1, 1, 0.13f)));
-    d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(kx, my + th * 0.5f), cor(mistura(F1_AZUL, TEXTO, t * 0.22f)));
+    d->AddRectFilled(ImVec2(tx0, my - th * 0.5f), ImVec2(kx, my + th * 0.5f), cor(mistura(F1_ACENTO, TEXTO, t * 0.22f)));
     for (int i = 0; i <= 4; i++)
     {   // quarter marks
         const float x = tx0 + (tx1 - tx0) * i / 4.0f;
@@ -822,7 +850,7 @@ static void tecla(const char* k)
 }
 static void l_teclas(const char* acao, const char* k1, const char* k2 = NULL, const char* k3 = NULL, const char* k4 = NULL)
 {
-    if (!linha(acao, "Key bindings can be changed in the launcher, under Controls.")) return;
+    if (!linha(acao, "Change bindings in Options > Keybinds on the title screen.")) return;
     tecla(k1);
     if (k2) { ImGui::SameLine(0, 6 * g_s); tecla(k2); }
     if (k3) { ImGui::SameLine(0, 6 * g_s); tecla(k3); }
@@ -842,17 +870,23 @@ static const char* const g_cat_desc[CAT_N] = {
     "Rendering resolution, anti-aliasing, image scaling, color and performance.",
     "Window mode, aspect ratio, frame pacing and system information.",
     "Sound levels and interface sounds.",
-    "Mouse and keyboard. Key bindings are changed in the launcher.",
+    "Mouse and keyboard. Open Options from the title screen to change keybinds.",
     "Choose a costume for each playable character.",
     "Credits for the native PC port and the original game.",
-    "Offline achievements and lifetime statistics.",
+    "Browse achievements and statistics, or change alerts and on-screen trackers.",
     "Developer tools: weapons, items, player, rooms, story flags and debug views. Only with dev_cheats=1.",
 };
 
 #include "menu_dev.inc"
 #ifndef MENU_TESTE
 #include "journal_ui.inc"
-extern "C" void journal_open(void){g_secao=CAT_JOURNAL;g_busca[0]=0;}
+#include "journal_archive.inc"
+extern "C" void journal_open(void){logbook::screen=1;}
+extern "C" void journal_close(void){logbook::screen=0;}
+extern "C" int journal_back(void){
+    if(logbook::screen!=2)return 0;
+    journal_close();return 1;
+}
 #endif
 static void categoria(MenuCfg* c, int cat)
 {
@@ -1157,7 +1191,7 @@ static void categoria(MenuCfg* c, int cat)
             if (c->stick_mira && l_chave("Right stick moves the crosshair", "Original camera: while aiming, the right stick moves the crosshair across the screen, like the mouse; pushed against the edge it turns Bruce. Off: the game's own stick (sideways turns Bruce).", c->stick_mira)) c->aplicou(MENU_MIRA);
             ImGui::EndTable();
         }
-        grupo("KEYBOARD");
+        grupo("DEFAULT CONTROLS");
         if (tabela("##keys"))
         {
             l_teclas("Move", "W", "A", "S", "D");
@@ -1173,7 +1207,7 @@ static void categoria(MenuCfg* c, int cat)
             l_teclas("Fullscreen", "F11", "Alt+Enter");
             ImGui::EndTable();
         }
-        nota("Key bindings can be changed in the launcher, under Controls.");
+        nota("Change bindings in Options > Keybinds on the title screen.");
         break;
     case CAT_COSTUMES:
     {
@@ -1197,7 +1231,7 @@ static void categoria(MenuCfg* c, int cat)
     }
     case CAT_JOURNAL:
 #ifndef MENU_TESTE
-        if(!g_buscando) logbook::panel();
+        logbook::settings();
 #endif
         break;
     case CAT_CREDITS:
@@ -1235,10 +1269,7 @@ static bool prompt(ImDrawList* d, ImVec2 p, const char* key, const char* acao, f
 }
 
 // ---- quit the game ----
-// The F1 menu has a "Quit game" button in its footer, and the game's own menus show a QUIT GAME button in the
-// bottom right corner while the port's pointer is on screen (win_main.c). Both ask first, in the same box: a quit
-// loses whatever was not saved. Quitting closes the window the normal way (WM_CLOSE), so the port shuts down
-// cleanly (config saved, the crash marker removed).
+// Quit from F1 or the title menu through WM_CLOSE after confirmation.
 static int g_sair_aberto, g_sair_do_jogo, g_sair_pedido;
 extern "C" void imgui_pede_sair(int do_jogo) { g_sair_pedido = 1; g_sair_do_jogo = do_jogo; }
 static void sair_agora(void)
@@ -1248,44 +1279,6 @@ static void sair_agora(void)
     if (w) PostMessage(w, WM_CLOSE, 0, 0);
 #endif
 }
-// the game-menu button, in window pixels (win_main.c tests clicks against the same rectangle)
-extern "C" void imgui_botao_sair_ret(int W, int H, float r[4])
-{
-    const float s = fmaxf(0.85f, fminf(H / 1080.0f, W / 1600.0f)) * g_menu_scale;
-    const float bw = 128 * s, bh = 30 * s, m = 22 * s, mb = 7 * s;
-    r[0] = W - m - bw; r[1] = H - mb - bh; r[2] = W - m; r[3] = H - mb;
-}
-extern "C" void imgui_botao_sair(int W, int H, int mx, int my)
-{
-    if (!g_ok || W < 320 || H < 240) return;
-    ImGui_ImplOpenGL2_NewFrame();
-    ImGuiIO& io = ImGui::GetIO();
-    io.DisplaySize = ImVec2((float)W, (float)H);
-    io.DisplayFramebufferScale = ImVec2(1, 1);
-    io.DeltaTime = 1.0f / 60;
-    ImGui::NewFrame();
-    ImDrawList* d = ImGui::GetForegroundDrawList();
-    float r[4]; imgui_botao_sair_ret(W, H, r);
-    const float s = (r[3] - r[1]) / 30.0f;
-    const bool hov = mx >= r[0] && mx <= r[2] && my >= r[1] && my <= r[3];
-    static bool hov_ant; if (hov && !hov_ant) ui_som(0); hov_ant = hov;
-    d->AddRectFilled(ImVec2(r[0], r[1]), ImVec2(r[2], r[3]), hov ? IM_COL32(120, 22, 18, 235) : IM_COL32(8, 9, 10, 210));
-    d->AddRect(ImVec2(r[0], r[1]), ImVec2(r[2], r[3]), hov ? IM_COL32(205, 46, 36, 255) : IM_COL32(255, 255, 255, 46), 0, 0, 1.0f * s);
-    d->AddRectFilled(ImVec2(r[0], r[1]), ImVec2(r[0] + 3 * s, r[3]), IM_COL32(158, 26, 23, 255));
-    {   // power icon
-        const ImVec2 c(r[0] + 18 * s, (r[1] + r[3]) * 0.5f + 1 * s);
-        const ImU32 ic = IM_COL32(226, 222, 214, 255);
-        d->PathArcTo(c, 6.0f * s, -1.5708f + 0.75f, -1.5708f + 6.2832f - 0.75f, 16);
-        d->PathStroke(ic, 0, 1.6f * s);
-        d->AddLine(ImVec2(c.x, c.y - 8 * s), ImVec2(c.x, c.y - 1 * s), ic, 1.6f * s);
-    }
-    ImFont* f = g_ui_semi ? g_ui_semi : ImGui::GetFont();
-    const float fs = 12.5f * s;
-    espacado(d, f, fs, ImVec2(r[0] + 32 * s, (r[1] + r[3]) * 0.5f - fs * 0.58f), IM_COL32(232, 229, 222, 255), "QUIT GAME", 1.6f * s);
-    ImGui::Render();
-    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
-}
-
 // a confirmation dialog in the port's style: dark panel, a red rule on top, stencilled title, two flat buttons.
 // Returns 1 (first button), 2 (second) or 0. Used by the quit box.
 static int dialogo(ImDrawList* d, const char* titulo, const char* texto, const char* b1, const char* k1, const char* b2, const char* k2, float alfa, bool perigo)
@@ -1382,10 +1375,9 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
     if (est != est_ant) { est_ant = est; vis = 0; }
     vis = pronto ? fminf(1.0f, vis + io.DeltaTime * 5.0f) : fmaxf(0.0f, vis - io.DeltaTime * 8.0f);
     const float a = vis * vis * (3 - 2 * vis) * (1.0f - g_gs_escuro);
-    static float t; t += io.DeltaTime;
     if (a > 0.001f)
     {
-        {   // a soft dark band behind the entries, so they read over the lit cheek
+        if (est != 20) {   // a soft dark band behind the entries, so they read over the lit cheek
             const ImVec2 b0 = P(0, 300), b1 = P(0, 430), m = P(0, 365);
             const float x0 = ix, x1 = ix + iw;
             const ImU32 z = IM_COL32(0, 0, 0, 0), e = IM_COL32(0, 0, 0, (int)(110 * a));
@@ -1393,49 +1385,40 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
             d->AddRectFilledMultiColor(ImVec2(x0, m.y), ImVec2(x1, b1.y), e, e, z, z);
         }
         if (est == 17)
-        {   // PRESS START: a slow breath, a red hairline under it
-            const float fs = 17.0f * s, esp = 4.2f * s;
-            const char* txt = "PRESS START";
-            const float w = largura_espacado(f, fs, txt, esp);
-            const ImVec2 c = P(320, 366);
-            const float foco = anima(ImGui::GetID("title_options"), g_titulo_pronto && g_titulo_options_mouse ? 1.0f : 0.0f, 16.0f);
-            const float pulso = 0.76f + 0.24f * (0.5f + 0.5f * sinf(t * 2.4f));
-            const float destaque = pulso * (1.0f - 0.22f * foco);
-            titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(TEXTO, a * destaque),
-                         txt, esp, 0.75f * a * destaque);
-
-            const ImVec2 op = P(320, TITULO_OPTIONS_Y);
-            const float os = 13.0f * s, oe = 3.2f * s;
-            const float ow = largura_espacado(f, os, "OPTIONS", oe);
-            titulo_texto(d, f, os, ImVec2(op.x - ow * 0.5f, op.y - os * 0.54f),
-                         cor(mistura(ImVec4(0.77f, 0.76f, 0.73f, 1), TEXTO, foco), a),
-                         "OPTIONS", oe, 0.72f * a);
-
-            const float mx = c.x + (op.x - c.x) * foco;
-            const float my = c.y + fs * 0.76f + (op.y + os * 0.76f - c.y - fs * 0.76f) * foco;
-            const float linha = (0.34f * w + (ow * 0.70f - 0.34f * w) * foco) * 0.5f;
-            d->AddLine(ImVec2(mx - linha, my), ImVec2(mx + linha, my),
-                       cor(ACENTO_VIVO, a * (0.73f + 0.27f * foco)), fmaxf(1.0f, 1.15f * s));
+        {
+            const char* txt="PRESS ANY BUTTON TO START";
+            const float fs=15*s,esp=3*s;
+            const ImVec2 c=P(320,366);
+            const float w=largura_espacado(f,fs,txt,esp);
+            // Mouse events can trigger extra redraws. Keep the pulse on real time.
+            static const ULONGLONG start = GetTickCount64();
+            const float phase = ((GetTickCount64() - start) % 2800) * (6.2831853f / 2800.f);
+            const float opacity = a * (.60f + .40f * cosf(phase));
+            titulo_texto(d,f,fs,{c.x-w*.5f,c.y-fs*.55f},cor(TEXTO,opacity),txt,esp,.8f*opacity);
         }
         else if (est == 20)
         {   // LOAD GAME / NEW GAME / OPTION, one under the other
-            static const char* nomes[4] = { "LOAD GAME", "NEW GAME", "OPTIONS", "ACHIEVEMENTS" };
+            static const char* nomes[] = { "LOAD GAME", "NEW GAME", "OPTIONS", "ACHIEVEMENTS", "QUIT GAME" };
             const float fs = 14.5f * s, esp = 3.4f * s;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i <= TITLE_QUIT; i++)
             {
-                const bool ok = i==TITLE_JOURNAL || (i >= g_titulo_min && i <= g_titulo_max);
-                const float sel = anima(ImGui::GetID(nomes[i]), i == (journal_hover ? TITLE_JOURNAL : cur) ? 1.0f : 0.0f, 16.0f);
-                const TitleRect row=title_rect(est,i); const ImVec2 c=P(row.x,row.y);
+                const bool ok = i>=TITLE_JOURNAL || (i >= g_titulo_min && i <= g_titulo_max);
+                const float sel = anima(ImGui::GetID(nomes[i]), i == (title_extra ? title_extra : cur) ? 1.0f : 0.0f, 16.0f);
+                const TitleRect row=title_rect(est,i); const ImVec2 c(ix + row.x*k*iw/640, iy + row.y*s);
+                const ImU32 shade = IM_COL32(0,0,0,(int)((76+170*sel)*a));
+                const float half=16*s;
+                d->AddRectFilledMultiColor({ix,c.y-half},{ix+190*s,c.y+half},shade,shade,shade,shade);
+                d->AddRectFilledMultiColor({ix+190*s,c.y-half},{ix+300*s,c.y+half},shade,0,0,shade);
                 const float w = largura_espacado(f, fs, nomes[i], esp);
                 ImVec4 tc = ok ? mistura(TITULO_APAGADO, TEXTO, sel) : ImVec4(0.34f, 0.34f, 0.33f, 1);
-                const ImVec2 p(c.x - w * 0.5f, c.y - fs * 0.55f);
+                const ImVec2 p(ix + 49*s + 4*s*sel, c.y - fs * 0.55f);
                 titulo_texto(d, f, fs, p, cor(tc, a), nomes[i], esp, 0.6f * a);
                 if (sel > 0.01f)
                 {   // the mark: a red bar on the left that slides in, and a hairline under the entry
                     const float bh = fs * 0.80f, bx = p.x - 16 * s;
                     d->AddRectFilled(ImVec2(bx - 3.0f * s * sel, c.y - bh * 0.5f), ImVec2(bx, c.y + bh * 0.5f), cor(ACENTO_VIVO, a * sel));
                     const float lw = (w + 8 * s) * sel;
-                    d->AddRectFilled(ImVec2(c.x - lw * 0.5f, c.y + fs * 0.72f), ImVec2(c.x + lw * 0.5f, c.y + fs * 0.72f + fmaxf(1.0f, 0.8f * s)), cor(TEXTO, a * sel * 0.35f));
+                    d->AddRectFilled(ImVec2(p.x, c.y + fs * 0.72f), ImVec2(p.x + lw, c.y + fs * 0.72f + fmaxf(1.0f, 0.8f * s)), cor(ACENTO_VIVO, a * sel * 0.75f));
                 }
             }
         }
@@ -1453,7 +1436,12 @@ extern "C" void imgui_titulo(int W, int H, float ix, float iy, float iw, float i
             for (int i = 0; i < 3; i++)
             {
                 const float sel = anima(ImGui::GetID(nomes[i]), i == cur ? 1.0f : 0.0f, 16.0f);
-                const TitleRect row=title_rect(est,i); const ImVec2 c=P(row.x,row.y);
+                const TitleRect row=title_rect(est,i);
+                const ImVec2 c=P(row.x,row.y);
+                const ImU32 shade=IM_COL32(0,0,0,(int)((88+112*sel)*a));
+                float half=row.hw*k*iw/640.f;
+                d->AddRectFilledMultiColor({c.x-half,c.y-16*s},{c.x,c.y+16*s},0,shade,shade,0);
+                d->AddRectFilledMultiColor({c.x,c.y-16*s},{c.x+half,c.y+16*s},shade,0,0,shade);
                 const float w = largura_espacado(f, fs, nomes[i], esp);
                 titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), nomes[i], esp, 0.6f * a);
                 if (sel > 0.01f)
@@ -1744,6 +1732,7 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         g_f1_pendente = true;
         f1_salva_layout();
     }
+    if (g_opt_tela != 6) {
     {   // heading
         const float fs = 15.0f * s, esp = 4.0f * s;
         const ImVec2 p = P(CARGA_X0, 44);
@@ -1752,12 +1741,13 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
         d->AddRectFilled(P(CARGA_X0, 64), P(CARGA_X1, 64.0f + fmaxf(1.0f, 1.0f / s)), cor(ImVec4(1, 1, 1, 0.12f), a));
     }
     const float fs = 11.5f * s, esp = 2.8f * s;
+    const int pointer=g_opt_pointer;
     for (int i = 0; i < g_opt_n && i < 16; i++)
     {
         const int id = g_opt_ids[i];
         const float y = opt_linha_y(i, id);
         const float sel = anima(ImGui::GetID(opt_nome(id)), id == g_opt_atual ? 1.0f : 0.0f, 18.0f);
-        const MenuBox box=menu_row(OPT_X0,OPT_X1,y,OPT_DY);
+        const MenuBox box=opt_row(y);
         const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
         {   // a hairline above the first of the entries that leave (RESTART in play, else EXIT)
             bool tem12 = false; for (int k = 0; k < g_opt_n && k < 16; k++) if (g_opt_ids[k] == 12) tem12 = true;
@@ -1777,10 +1767,14 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
             const char* v = id == OPT_BRUCE_ID ? (!costume_unlocked(0) ? "LOCKED" : costume_bruce ? "BLOODIED" : "ORIGINAL")
                           : id == OPT_FONG_ID ? (!costume_unlocked(1) ? "LOCKED" : costume_fongling ? "ZOMBIE" : "ORIGINAL")
                           : id >= OPT_VOL_ID ? pct : id == 8 ? (g_opt_som ? "MONO" : "STEREO") : id == 6 ? (g_opt_vib ? "ON" : "OFF") : (g_opt_leg ? "ON" : "OFF");
-            const float xa = OPT_X1 - 150 + OPT_SETA_W * 0.5f, xb = OPT_X1 - OPT_SETA_W * 0.5f;
+            const float xa=opt_arrow_x(-1), xb=opt_arrow_x(1);
             const ImU32 sc = cor(mistura(ImVec4(0.40f, 0.40f, 0.39f, 1), ACENTO_VIVO, sel), a);
-            opt_seta(d, P(xa, y), 3.6f * s, -1, sc);
-            opt_seta(d, P(xb, y), 3.6f * s, 1, sc);
+            for(int side : {-1,1}){
+                const bool hot=g_opt_tela==0 && pointer==(id+1)*side;
+                float cx=opt_arrow_x(side);
+                if(hot)d->AddRectFilled(P(cx-OPT_SETA_W*.5f,box.y0),P(cx+OPT_SETA_W*.5f,box.y1),cor(ACENTO,.66f*a));
+                opt_seta(d,P(cx,y),(hot?4.4f:3.6f)*s,side,hot?cor(TEXTO,a):sc);
+            }
             const float w = largura_espacado(f, fs, v, esp), xm = (P(xa, y).x + P(xb, y).x) * 0.5f;
             titulo_texto(d, f, fs, ImVec2(xm - w * 0.5f, c.y - fs * 0.56f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), v, esp, 0);
         }
@@ -1791,34 +1785,34 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
             d->AddLine(ImVec2(q.x + r * 0.5f, q.y), ImVec2(q.x - r * 0.5f, q.y + r), cor(tc, a * 0.8f), fmaxf(1.0f, 1.2f * s));
         }
     }
+    }
     {   // footer
         const float hs = 9.5f * s, he = 2.6f * s;
-        const char* t = costumes ? "ARROWS  CHANGE     ENTER  SELECT     ESC  BACK" : g_opt_tela == 6 ? "LEFT CLICK  CONFIRM     WHEEL  YES / NO     RIGHT CLICK  CANCEL"
-                        : g_titulo_estado == 26 ? "ENTER  SELECT     ARROWS  CHANGE     TAB  KEYBINDS     ESC  BACK"
+        const char* t = costumes ? "ARROWS  CHANGE     ENTER  SELECT     ESC  BACK" : g_opt_tela == 6 ? "LEFT CLICK  CONFIRM     WHEEL  SELECT     RIGHT CLICK  CANCEL"
+                        : g_titulo_estado == 26 ? "CLICK  SELECT     ARROWS  CHANGE     TAB  KEYBINDS     ESC  BACK"
                         : "LEFT CLICK  SELECT     ARROWS  CHANGE     WHEEL  MOVE     RIGHT CLICK  BACK";
         const float w = largura_espacado(f, hs, t, he);
         const ImVec2 c = P(320, 448);
         titulo_texto(d, f, hs, ImVec2(c.x - w * 0.5f, c.y - hs * 0.5f), cor(APAGADO, a * 0.85f), t, he, 0);
     }
     if (g_opt_tela == 6)
-    {   // RESTART's question: the list stays behind, dimmed; a box with the question and YES / NO
-        d->AddRectFilled(P(CARGA_X0 - 6, 70), P(CARGA_X1 + 6, 420), cor(ImVec4(0.02f, 0.022f, 0.025f, 0.78f), a));
+    {   // Standalone return confirmation.
         const ImVec2 b0 = P(OPT_PERG_X0, OPT_PERG_Y0), b1 = P(OPT_PERG_X1, OPT_PERG_Y1);
         d->AddRectFilled(b0, b1, cor(ImVec4(0.055f, 0.06f, 0.065f, 0.98f), a));
         d->AddRect(b0, b1, cor(ImVec4(1, 1, 1, 0.14f), a), 0, 0, fmaxf(1.0f, s * 0.8f));
         d->AddRectFilled(b0, ImVec2(b0.x + 3 * s, b1.y), cor(ACENTO_VIVO, a));
         {
-            const float hs = 9.0f * s, he = 2.6f * s; const char* h = "RESTART";
+            const float hs = 9.0f * s, he = 2.6f * s; const char* h = "MAIN MENU";
             titulo_texto(d, f, hs, ImVec2(P(OPT_PERG_X0 + 16, 0).x, P(0, OPT_PERG_Y0 + 18).y - hs * 0.5f), cor(APAGADO, a), h, he, 0);
         }
-        static const char* linhas[2] = { "QUIT THE GAME AND GO BACK", "TO THE TITLE SCREEN?" };
+        static const char* linhas[2] = { "RETURN TO THE MAIN MENU?", "ALL UNSAVED PROGRESS WILL BE LOST." };
         for (int k = 0; k < 2; k++)
         {
-            const float fs = 12.5f * s, esp = 3.0f * s, w = largura_espacado(f, fs, linhas[k], esp);
+            const float fs = (k?10.5f:12.5f) * s, esp = (k?1.45f:2.4f) * s, w = largura_espacado(f, fs, linhas[k], esp);
             const ImVec2 c = P(320, OPT_PERG_Y0 + 46 + k * 22);
             titulo_texto(d, f, fs, ImVec2(c.x - w * 0.5f, c.y - fs * 0.55f), cor(TEXTO, a), linhas[k], esp, 0);
         }
-        static const char* nomes[2] = { "YES", "NO" };
+        static const char* nomes[2] = { "RETURN", "CANCEL" };
         for (int v = 0; v < 2; v++)
         {
             const float sel = anima(ImGui::GetID(v ? "opt_nao" : "opt_sim"), g_opt_perg == v ? 1.0f : 0.0f, 18.0f);
@@ -1827,7 +1821,7 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
                 const ImVec2 r0=P(answer.x0,answer.y0),r1=P(answer.x1,answer.y1);
             d->AddRectFilled(r0, r1, cor(mistura(ImVec4(0.06f, 0.065f, 0.07f, 1), ImVec4(0.42f, 0.08f, 0.07f, 1), sel), a));
             d->AddRect(r0, r1, cor(mistura(ImVec4(1, 1, 1, 0.16f), ACENTO_VIVO, sel), a), 0, 0, fmaxf(1.0f, s * 0.8f));
-            const float bs = 10.5f * s, be = 3.0f * s, bw = largura_espacado(f, bs, nomes[v], be);
+            const float bs = 10.5f * s, be = 1.6f * s, bw = largura_espacado(f, bs, nomes[v], be);
             titulo_texto(d, f, bs, ImVec2(m0.x - bw * 0.5f, m0.y - bs * 0.56f), cor(mistura(TITULO_APAGADO, TEXTO, sel), a), nomes[v], be, 0);
         }
     }
@@ -1835,44 +1829,51 @@ extern "C" void imgui_opt(int W, int H, float ix, float iy, float iw, float ih)
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
-static int g_bind_captura = -1;
-static int g_bind_foco;
-static bool g_bind_rolar;
-static const char* g_bind_erro;
-
-extern "C" void imgui_keybinds_reinicia()
-{
-    g_bind_captura = -1;
-    g_bind_erro = nullptr;
+static int g_bind_captura=-1,g_bind_foco;
+static const int bind_order[]={PC_FRENTE,PC_TRAS,PC_ESQ,PC_DIR,PC_CORRER,PC_VIRAR,PC_MIRAR,PC_ATIRAR,PC_RECARREGAR,PC_ACAO,PC_MAPA,PC_MENU};
+static bool bind_mouse, bind_reset;
+static char bind_message[160];
+static const char* const bind_names[PC_N]={
+    "Move forward","Move backward","Move left","Move right","Aim","Fire",
+    "Reload","Interact / confirm","Quick turn","Run","Map","Inventory / pause"
+};
+extern "C" void imgui_keybinds_reinicia(){
+    g_bind_captura=-1;bind_message[0]=0;bind_reset=false;
 }
-
-extern "C" int imgui_keybinds_tecla(unsigned tecla)
-{
+static void bind_result(int result){
+    if(result>0){imgui_keybinds_reinicia();ui_som(1);return;}
+    if(result<0 && result>=-PC_N)
+        snprintf(bind_message,sizeof bind_message,"Already used by %s. Clear that binding first.   Esc   Cancel",bind_names[-1-result]);
+    else snprintf(bind_message,sizeof bind_message,"%s",result==-100?"Could not save keybinds.ini.   Esc   Cancel":"Reserved key. Try another key.   Esc   Cancel");
+}
+static void bind_clear(){
+    bind_result(bind_mouse?pc_bind_mouse_set(g_bind_foco,-1):pc_bind_muda(g_bind_foco,0));
+}
+extern "C" int imgui_keybinds_tecla(unsigned key){
 #ifndef MENU_TESTE
-    if (g_bind_captura < 0)
-    {
-        if (tecla == VK_UP || tecla == VK_DOWN)
-        {
-            g_bind_foco = (g_bind_foco + PC_N + (tecla == VK_UP ? -1 : 1)) % PC_N;
-            g_bind_rolar = true;
-        }
-        else if (tecla == VK_RETURN) g_bind_captura = g_bind_foco;
-        else if (tecla == VK_DELETE) pc_bind_muda(g_bind_foco, 0);
-        else return 0;
+    if(key==VK_ESCAPE){
+        if(g_bind_captura<0 && !bind_reset)return 0;
+        imgui_keybinds_reinicia();return 1;
+    }
+    if(bind_reset)return 1;
+    if(g_bind_captura>=0){
+        if(!bind_mouse)bind_result(pc_bind_muda(g_bind_captura,key));
+        else if(key==VK_DELETE)bind_clear();
         return 1;
     }
-    if (tecla == VK_ESCAPE) imgui_keybinds_reinicia();
-    else
-    {
-        const int resultado = pc_bind_muda(g_bind_captura, tecla);
-        if (resultado > 0) imgui_keybinds_reinicia();
-        else g_bind_erro = resultado < 0 ? "That key is already assigned. Choose another key."
-                                       : "That key is reserved. Choose another key.";
-    }
+    bind_message[0]=0;
+    if(key==VK_UP||key==VK_DOWN){
+        for(int i=0;i<PC_N;i++)if(bind_order[i]==g_bind_foco){
+            g_bind_foco=bind_order[(i+PC_N+(key==VK_UP?-1:1))%PC_N];break;
+        }
+
+    }else if(key==VK_LEFT||key==VK_RIGHT)bind_mouse=key==VK_RIGHT;
+    else if(key==VK_RETURN)g_bind_captura=g_bind_foco;
+    else if(key==VK_DELETE)bind_clear();
+    else return 0;
     return 1;
 #else
-    (void)tecla;
-    return 0;
+    (void)key;return 0;
 #endif
 }
 
@@ -1892,14 +1893,13 @@ static void nome_da_tecla(unsigned vk, char* buf, int tamanho)
 extern "C" int imgui_keybinds_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long long lp)
 {
 #ifndef MENU_TESTE
-    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP ||
-        msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP)
-    {
-        // Click messages carry the position even when Windows has not sent a move.
-        ImGui::GetIO().AddMousePosEvent((float)(short)LOWORD(lp), (float)(short)HIWORD(lp));
-    }
+    if(msg==WM_KILLFOCUS)imgui_keybinds_reinicia();
+    if(msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST && msg!=WM_MOUSEWHEEL && msg!=WM_MOUSEHWHEEL)
+        ImGui::GetIO().AddMousePosEvent((float)(short)LOWORD(lp),(float)(short)HIWORD(lp));
+    return ImGui_ImplWin32_WndProcHandler((HWND)hwnd,msg,(WPARAM)wp,(LPARAM)lp)?1:0;
+#else
+    return 0;
 #endif
-    return imgui_wndproc(hwnd, msg, wp, lp);
 }
 
 extern "C" void imgui_keybinds(int w, int h)
@@ -1928,177 +1928,132 @@ extern "C" void imgui_keybinds(int w, int h)
     io.DisplayFramebufferScale = ImVec2(w / largura, h / altura);
     ImGui::NewFrame();
 
-    const float s = fminf(2.4f, fmaxf(0.65f, fminf(largura / 1050.0f, altura / 720.0f)));
-    const float margem = fminf(60 * s, largura * 0.065f);
-    const float painel_w = fminf(806 * s, largura - 2 * margem);
-    const float painel_x = (largura - painel_w) * 0.5f;
-    const float painel_y = 101 * s;
-    const float rodape_y = altura - 62 * s;
-    bool aberto = true;
-
-    ImGui::SetNextWindowPos(ImVec2(0, 0));
-    ImGui::SetNextWindowSize(io.DisplaySize);
-    auto* fonte = g_hud_font ? g_hud_font : g_ui_semi ? g_ui_semi : ImGui::GetFont();
-    ImGui::PushFont(fonte, 18.5f * s / ImGui::GetStyle().FontScaleDpi);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12 * s, 4 * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(15 * s, 3.5f * s));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1);
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0);
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.22f, 0.23f, 0.24f, 1));
-    ImGui::PushStyleColor(ImGuiCol_TableBorderLight, ImVec4(0.15f, 0.16f, 0.17f, 1));
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.10f, 0.11f, 0.12f, 1));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.32f, 0.12f, 0.12f, 1));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ACENTO);
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.24f, 0.13f, 0.13f, 1));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.31f, 0.14f, 0.14f, 1));
-    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
-                       ImGuiWindowFlags_NoScrollWithMouse;
-    if (ImGui::Begin("##OptionsKeybinds", nullptr, flags))
-    {
-        ImDrawList* d = ImGui::GetWindowDrawList();
-        const ImU32 linha = IM_COL32(255, 255, 255, 25);
-        d->AddRectFilledMultiColor(ImVec2(0, 0), io.DisplaySize,
-                                  IM_COL32(20, 22, 24, 255), IM_COL32(20, 22, 24, 255),
-                                  IM_COL32(8, 9, 10, 255), IM_COL32(8, 9, 10, 255));
-        d->AddRectFilled(ImVec2(margem, 42 * s), ImVec2(margem + 3 * s, 62 * s), cor(ACENTO_VIVO));
-        espacado(d, fonte, 23 * s, ImVec2(margem + 15 * s, 37 * s),
-                 cor(TEXTO), "KEYBINDS", 4.5f * s);
-        d->AddLine(ImVec2(margem, 76 * s), ImVec2(largura - margem, 76 * s), linha);
-
-        d->AddRectFilled(ImVec2(painel_x, painel_y), ImVec2(painel_x + painel_w, rodape_y - 14 * s),
-                         IM_COL32(17, 18, 20, 255));
-        d->AddRect(ImVec2(painel_x, painel_y), ImVec2(painel_x + painel_w, rodape_y - 14 * s), linha);
-        ImGui::SetCursorScreenPos(ImVec2(painel_x + 1, painel_y + 1));
-        if (ImGui::BeginChild("##bindings", ImVec2(painel_w - 2, rodape_y - painel_y - 15 * s)))
-        {
-            static const char* const acoes[PC_N] = {
-                "Move forward", "Move backward", "Move left", "Move right", "Aim", "Fire",
-                "Reload", "Interact / confirm", "Quick turn", "Run", "Map", "Inventory / pause"
-            };
-            const auto tabela = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH |
-                                ImGuiTableFlags_PadOuterX;
-            if (ImGui::BeginTable("##actions", 3, tabela))
-            {
-                ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 0.60f);
-                ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 0.26f);
-                ImGui::TableSetupColumn("Clear", ImGuiTableColumnFlags_WidthStretch, 0.14f);
-                ImGui::TableNextRow(ImGuiTableRowFlags_Headers, 28 * s);
-                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(26, 28, 30, 255));
-                ImGui::TableNextColumn();
-                {
-                    const ImVec2 p = ImGui::GetCursorScreenPos();
-                    espacado(ImGui::GetWindowDrawList(), fonte, 13 * s, ImVec2(p.x, p.y + 5 * s),
-                             cor(F1_SECUNDARIO), "ACTION", 1.9f * s);
-                    ImGui::Dummy(ImVec2(0, 18 * s));
+    const float s=fminf(largura/1060.f,altura/720.f);
+    const float width=900*s,x=(largura-width)*.5f,y=(altura-660*s)*.5f;
+    bool aberto=true;
+    auto f=g_hud_font?g_hud_font:ImGui::GetFont();
+    ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,{0,0});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{0,0});
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding,0);
+    ImGui::PushFont(f,18*s/ImGui::GetStyle().FontScaleDpi);
+    ImGui::Begin("##OptionsKeybinds",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|
+        ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBackground|ImGuiWindowFlags_NoScrollWithMouse);
+    auto d=ImGui::GetWindowDrawList();
+    auto white=cor(TEXTO),muted=cor(TEXTO,.65f),red=cor(F1_ACENTO),line=cor(TEXTO,.16f);
+    d->AddRectFilledMultiColor({0,0},io.DisplaySize,IM_COL32(21,20,20,255),IM_COL32(14,15,16,255),
+                               IM_COL32(5,6,7,255),IM_COL32(7,7,8,255));
+    auto center=[&](const char* text,float cx,float cy,float size,ImU32 ink){
+        float fs=size*s;
+        float tw=f->CalcTextSizeA(fs,FLT_MAX,0,text).x;
+        d->AddText(f,fs,{cx-tw*.5f,cy-fs*.5f},ink,text);
+    };
+    d->AddRectFilled({x,y+5*s},{x+4*s,y+30*s},cor(ACENTO_VIVO));
+    espacado(d,f,28*s,{x+17*s,y+2*s},white,"KEYBINDS",5*s);
+    const char* help="Changes are saved automatically";
+    d->AddText(f,16*s,{x+width-f->CalcTextSizeA(16*s,FLT_MAX,0,help).x,y+10*s},muted,help);
+    d->AddLine({x,y+45*s},{x+width,y+45*s},line);
+    espacado(d,f,14*s,{x+17*s,y+61*s},muted,"ACTION",2*s);
+    center("KEYBOARD",x+532*s,y+68*s,15,muted);
+    center("MOUSE",x+780*s,y+68*s,15,muted);
+    const bool capturing=g_bind_captura>=0;
+    const bool locked=capturing||bind_reset;
+    unsigned map[PC_MOUSE_BUTTONS];pc_bind_mouse(map);
+    const char* labels[]={"Left click","Right click","Middle click","Mouse 4","Mouse 5"};
+    const float bottom=y+585*s;
+    const bool cancelHover=ImGui::IsMouseHoveringRect({x+740*s,bottom+10*s},{x+900*s,bottom+43*s});
+    if(capturing && cancelHover && ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
+        imgui_keybinds_reinicia();
+    }else if(capturing && bind_mouse){
+        for(int b=0;b<PC_MOUSE_BUTTONS;b++)if(ImGui::IsMouseClicked(b)){
+            bind_result(pc_bind_mouse_set(g_bind_captura,b));break;
+        }
+    }else if(locked && ImGui::IsMouseClicked(ImGuiMouseButton_Right))imgui_keybinds_reinicia();
+    bool right=!locked && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    float top=y+83*s;
+    for(int row=0;row<PC_N;row++){
+        if(row==0||row==6||row==9){
+            const char* title=row==0?"MOVEMENT":row==6?"COMBAT":"INTERACTION";
+            espacado(d,f,14*s,{x,top+5*s},red,title,2.4f*s);
+            d->AddLine({x+137*s,top+12*s},{x+width,top+12*s},line);
+            top+=25*s;
+        }
+        int a=bind_order[row];
+        const float cy=top+17*s;
+        ImGui::PushID(a);
+        bool hit[2]={},hover[2]={};
+        for(int k=0;k<2;k++){
+            float l=x+(k?660:0)*s,r=x+(k?900:654)*s;
+            if(!locked){
+                ImGui::SetCursorScreenPos({l,top});
+                hit[k]=ImGui::InvisibleButton(k?"##mouse":"##key",{r-l,34*s});
+                hover[k]=ImGui::IsItemHovered();
+                if(hover[k] && right && io.MousePos.x>=x+413*s){
+                    g_bind_foco=a;bind_mouse=k!=0;bind_clear();right=false;
                 }
-                ImGui::TableNextColumn();
-                {
-                    const ImVec2 p = ImGui::GetCursorScreenPos();
-                    const float tw = largura_espacado(fonte, 13 * s, "BINDING", 1.9f * s);
-                    const float dx = (ImGui::GetContentRegionAvail().x - tw) * 0.5f;
-                    espacado(ImGui::GetWindowDrawList(), fonte, 13 * s, ImVec2(p.x + dx, p.y + 5 * s),
-                             cor(F1_SECUNDARIO), "BINDING", 1.9f * s);
-                    ImGui::Dummy(ImVec2(0, 18 * s));
+                if(hit[k]){
+                    bind_mouse=k!=0;g_bind_foco=a;bind_message[0]=0;
                 }
-                unsigned por_botao[PC_MOUSE_BUTTONS];
-                pc_bind_mouse(por_botao);
-                for (int a = 0; a < PC_N; ++a)
-                {
-                    ImGui::PushID(a);
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    if (g_bind_foco == a)
-                    {
-                        ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(36, 29, 29, 255));
-                        const ImVec2 r = ImGui::GetCursorScreenPos();
-                        ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(r.x - 8 * s, r.y),
-                            ImVec2(r.x - 5 * s, r.y + ImGui::GetFrameHeight()), cor(ACENTO_VIVO));
-                    }
-                    ImGui::AlignTextToFramePadding();
-                    bool captura = ImGui::Selectable(acoes[a], false, 0, ImVec2(0, ImGui::GetFrameHeight()));
-                    ImGui::TableNextColumn();
-                    const int vk = pc_bind_le(a);
-                    static const char* const botoes[PC_MOUSE_BUTTONS] = {
-                        "MOUSE1", "MOUSE2", "MOUSE3", "MOUSE4/5"
-                    };
-                    char tecla[160] = {};
-                    if (vk) nome_da_tecla(vk, tecla, sizeof tecla);
-                    for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
-                    {
-                        if (!(por_botao[i] & (1u << a))) continue;
-                        const size_t usado = strlen(tecla);
-                        snprintf(tecla + usado, sizeof tecla - usado, "%s%s", usado ? " / " : "", botoes[i]);
-                    }
-                    if (!tecla[0]) nome_da_tecla(0, tecla, sizeof tecla);
-                    if (g_bind_captura == a) ImGui::PushStyleColor(ImGuiCol_Border, ACENTO_VIVO);
-                    captura |= ImGui::Button(g_bind_captura == a ? "Press a key..." : tecla, ImVec2(-FLT_MIN, 0));
-                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                        ImGui::SetTooltip("Assign a keyboard shortcut");
-                    if (g_bind_captura == a) ImGui::PopStyleColor();
-                    if (captura)
-                    {
-                        g_bind_foco = g_bind_captura = a;
-                        g_bind_erro = nullptr;
-                        ui_som(1);
-                    }
-                    if (g_bind_rolar && g_bind_foco == a)
-                    {
-                        ImGui::SetScrollHereY();
-                        g_bind_rolar = false;
-                    }
-                    ImGui::TableNextColumn();
-                    ImGui::BeginDisabled(!vk && g_bind_captura != a);
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-                    ImGui::PushStyleColor(ImGuiCol_Text, F1_SECUNDARIO);
-                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0);
-                    const bool limpar = ImGui::Button("Clear", ImVec2(-FLT_MIN, 0));
-                    ImGui::PopStyleVar();
-                    ImGui::PopStyleColor(2);
-                    if (limpar)
-                    {
-                        pc_bind_muda(a, 0);
-                        g_bind_foco = a;
-                        imgui_keybinds_reinicia();
-                        ui_som(2);
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
+                if(hit[k]){g_bind_captura=a;ui_som(1);}
             }
         }
-        ImGui::EndChild();
-
-        ImGui::SetCursorScreenPos(ImVec2(painel_x, rodape_y));
-        if (ImGui::Button("Restore defaults"))
-        {
-            pc_bind_restaura();
-            imgui_keybinds_reinicia();
-            ui_som(1);
+        if(hover[0]||hover[1]){
+            auto tint=cor(TEXTO,.06f);
+            d->AddRectFilledMultiColor({x,top},{x+width,top+33*s},tint,tint,0,0);
         }
-        const float voltar_w = ImGui::CalcTextSize("Back to Options").x + 24 * s;
-        ImGui::SetCursorScreenPos(ImVec2(painel_x + painel_w - voltar_w, rodape_y));
-        if (ImGui::Button("Back to Options", ImVec2(voltar_w, 0))) aberto = false;
-
-        const char* status = g_bind_erro ? g_bind_erro : g_bind_captura >= 0 ?
-            "Press the new key. Esc cancels." : "Select an action to assign a keyboard shortcut.";
-        const float fs = 14 * s;
-        const float tw = fonte->CalcTextSizeA(fs, FLT_MAX, 0, status).x;
-        d->AddText(fonte, fs, ImVec2((largura - tw) * 0.5f, rodape_y + 35 * s),
-                   cor(g_bind_erro ? ACENTO_VIVO : F1_SECUNDARIO), status);
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Right))
-        {
-            if (g_bind_captura >= 0) imgui_keybinds_reinicia();
-            else aberto = false;
+        bool active=a==g_bind_foco;
+        if(active){
+            ImU32 shade=cor(ACENTO,.3f);
+            d->AddRectFilledMultiColor({x,top},{x+width,top+33*s},shade,0,0,shade);
+            d->AddRectFilled({x,top},{x+3*s,top+33*s},red);
         }
+        d->AddText(f,18*s,{x+17*s,cy-9*s},active?white:cor(TEXTO,.85f),bind_names[a]);
+        char key[80],mouse[96]="";
+        int vk=pc_bind_le(a);
+        nome_da_tecla(vk,key,sizeof key);
+        for(int b=0;b<PC_MOUSE_BUTTONS;b++)if(map[b]&(1u<<a)){
+            auto used=strlen(mouse);snprintf(mouse+used,sizeof mouse-used,"%s%s",used?" / ":"",labels[b]);
+        }
+        for(int k=0;k<2;k++){
+            bool focus=active && bind_mouse==(k!=0);
+            bool listening=focus && g_bind_captura==a;
+            const char* txt=listening?(k?"Click a mouse button":"Press a key"):k?mouse:key;
+            bool empty=!listening && (k?!mouse[0]:!vk);
+            float cx=x+(k?780:532)*s;
+            ImVec2 lo(cx-119*s,top+2*s),hi(cx+119*s,top+31*s);
+            d->AddRectFilled(lo,hi,listening?cor(ACENTO,.8f):cor(TEXTO,hover[k]?.14f:.045f));
+            if(focus||hover[k])d->AddRect(lo,hi,focus?red:muted);
+            center(empty?"Assign":txt,cx,cy,empty?15:17,empty?muted:white);
+        }
+        ImGui::PopID();
+        top+=34*s;
     }
+    if(right)aberto=false;
+    d->AddLine({x,bottom},{x+width,bottom},line);
+    auto button=[&](float left,float w,const char* name){
+        ImGui::SetCursorScreenPos({x+left*s,bottom+10*s});
+        bool click=ImGui::InvisibleButton(name,{w*s,33*s});
+        bool hover=ImGui::IsItemHovered();
+        d->AddRectFilled({x+left*s,bottom+10*s},{x+(left+w)*s,bottom+43*s},hover?cor(ACENTO,.72f):cor(TEXTO,.07f));
+        center(name,x+(left+w*.5f)*s,bottom+26*s,17,white);return click;
+    };
+    if(capturing){
+        d->AddRectFilled({x+740*s,bottom+10*s},{x+900*s,bottom+43*s},cancelHover?cor(ACENTO,.8f):cor(TEXTO,.10f));
+        center("Cancel",x+820*s,bottom+26*s,17,white);
+    }else if(bind_reset){
+        if(button(0,193,"Confirm reset")){bind_reset=false;bind_result(pc_bind_restaura()?1:-100);}
+        if(button(740,160,"Cancel"))imgui_keybinds_reinicia();
+    }else if(!locked && g_bind_captura<0){
+        if(button(0,193,"Restore defaults")){bind_reset=true;bind_message[0]=0;}
+        if(button(367,166,"Clear selected"))bind_clear();
+        if(button(740,160,"Back to Options"))aberto=false;
+    }
+    const char* status=bind_reset?"Reset all keyboard and mouse controls to launcher defaults?":
+        bind_message[0]?bind_message:g_bind_captura>=0?(bind_mouse?"Click a mouse button to assign it.    Esc   Cancel":"Press a key to assign it.    Esc   Cancel"):
+        "Click   Assign     Right click   Clear binding     Arrows   Select     Enter   Assign     Esc   Back";
+    center(status,x+width*.5f,bottom+62*s,16,bind_message[0]||g_bind_captura>=0?red:muted);
     ImGui::End();
-    ImGui::PopStyleColor(7);
-    ImGui::PopStyleVar(5);
-    ImGui::PopFont();
+    ImGui::PopFont();ImGui::PopStyleVar(3);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
     io.DisplayFramebufferScale = escala_anterior;
@@ -2155,10 +2110,10 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
     cabeca(40, 420, 357, "INFORMATION", 0, false);
     cabeca(26, 111, 64, "MENU", anima(ImGui::GetID("inv_menu_h"), foco == 0 ? 1.0f : 0.0f, 16.0f), true);
     {   // Menu Select
-        static const char* nomes[5] = { "ITEM", "MAP", "FILE", "OPTION", "EXIT" };
-        const float fs = 10.5f * s, esp = 2.8f * s;
-        for (int i = 0; i < 5; i++)
+        static const char* nomes[] = { "ITEM", "MAP", "FILE", "OPTION", "EXIT", "MAIN MENU" };
+        for (int i = 0; i <= INV_MAIN_MENU; i++)
         {
+            const float fs = (i==INV_MAIN_MENU?9.5f:10.5f)*s, esp=(i==INV_MAIN_MENU?1.45f:2.8f)*s;
             const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
             const bool atual = foco == 0 ? g_inv_menu == i : i == pagina;
             const float sel = anima(ImGui::GetID(nomes[i]), atual ? (foco == 0 ? 1.0f : 0.55f) : (rato == i ? 0.35f : 0.0f), 18.0f);
@@ -2262,6 +2217,11 @@ extern "C" void imgui_inv(int W, int H, float ix, float iy, float iw, float ih)
             d->AddPolyline(points, 3, cor(TEXTO, a * k), weight);
         }
     }
+    if ((foco==0 && g_inv_menu==INV_MAIN_MENU) || rato==INV_MAIN_MENU) {
+        d->AddRectFilled(P(31,378),P(612,460),cor(ImVec4(.057f,.06f,.065f,1),a));
+        d->AddText(f,15*s,P(42,389),cor(TEXTO,a),"Return to the main menu.");
+        d->AddText(f,13*s,P(42,412),cor(TITULO_APAGADO,a),"All unsaved progress will be lost.");
+    }
     {   // footer: what the mouse does here
         const float hs = 8.5f * s, he = 2.4f * s;
         const char* t = foco == 0 ? "LEFT CLICK  OPEN     WHEEL  MOVE     RIGHT CLICK  CLOSE"
@@ -2313,10 +2273,10 @@ extern "C" void imgui_pega(int W, int H, float ix, float iy, float iw, float ih)
     cabeca(26, 111, 64, "MENU", true, false);
     cabeca(40, 420, 357, "INFORMATION", false, false);
     {   // Menu Select: only shown (the inventory's ITEM page is behind this screen)
-        static const char* nomes[5] = { "ITEM", "MAP", "FILE", "OPTION", "EXIT" };
-        const float fs = 10.5f * s, esp = 2.8f * s;
-        for (int i = 0; i < 5; i++)
+        static const char* nomes[] = { "ITEM", "MAP", "FILE", "OPTION", "EXIT", "MAIN MENU" };
+        for (int i = 0; i <= INV_MAIN_MENU; i++)
         {
+            const float fs = (i==INV_MAIN_MENU?9.5f:10.5f)*s, esp=(i==INV_MAIN_MENU?1.45f:2.8f)*s;
             const float yc = INV_MENU_Y0 + INV_MENU_DY * (i + 0.5f);
             const MenuBox box=inventory_row(i);
             const ImVec2 r0=P(box.x0,box.y0),r1=P(box.x1,box.y1);
@@ -2670,21 +2630,48 @@ extern "C" void imgui_f1_overlay(int w, int h, int menu_aberto)
     ImGui::NewFrame();
     ImDrawList* d = ImGui::GetForegroundDrawList();
     ImFont* font = g_ui_semi ? g_ui_semi : ImGui::GetFont();
-    char mensagem[80];
-    snprintf(mensagem, sizeof mensagem, "PRESS %s TO OPEN ADVANCED SETTINGS", f1_nome_tecla());
-    const float largura_base = font->CalcTextSizeA(24, FLT_MAX, 0, mensagem).x + 78;
-    const float s = fminf(w / largura_base, fminf(2.1f, fmaxf(g_menu_scale, h / 1020.0f)));
-    const float fs = 24 * s;
-    const ImVec2 texto = font->CalcTextSizeA(fs, FLT_MAX, 0, mensagem);
-    const float cx = w * 0.5f, y = 18 * s, padx = 27 * s, pady = 14 * s;
-    const ImVec2 a(cx - texto.x * 0.5f - padx, y);
-    const ImVec2 b(cx + texto.x * 0.5f + padx, y + texto.y + 2 * pady);
-    d->AddRectFilled(a, b, cor(F1_PAINEL, alpha * 0.97f), 4 * s);
-    d->AddRect(a, b, cor(F1_BORDA, alpha), 4 * s);
-    d->AddRectFilled(ImVec2(a.x + 8 * s, a.y + 1), ImVec2(b.x - 8 * s, a.y + 2.5f * s), cor(F1_AZUL, alpha));
-    d->AddText(font, fs, ImVec2(cx - texto.x * 0.5f, y + pady), cor(TEXTO, alpha), mensagem);
+    const char* key=f1_nome_tecla();
+    const char* label="ADVANCED SETTINGS";
+    const float kw=font->CalcTextSizeA(22,FLT_MAX,0,key).x+24;
+    const float width=kw+largura_espacado(font,19,label,2)+48;
+    const float s=fminf(w/(width+16),fminf(2.1f,fmaxf(g_menu_scale,h/1020.f)));
+    const float x=(w-width*s)*.5f, y=43*s;
+    const ImU32 red=cor(F1_ACENTO,alpha), white=cor(TEXTO,alpha);
+    d->AddRectFilled({x,y-23*s},{x+width*s,y+23*s},IM_COL32(6,5,5,(int)(230*alpha)));
+    d->AddRectFilled({x,y-23*s},{x+3*s,y+23*s},red);
+    d->AddRectFilled({x+17*s,y-15*s},{x+(17+kw)*s,y+15*s},cor(ACENTO,alpha));
+    d->AddText(font,22*s,{x+29*s,y-11*s},white,key);
+    espacado(d,font,19*s,{x+(32+kw)*s,y-10*s},white,label,2*s);
     ImGui::Render();
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+}
+
+extern "C" void imgui_skip(int w,int h,int right,int bottom,float remaining){
+#ifndef MENU_TESTE
+    glViewport(0,0,w,h);
+#endif
+    ImGui_ImplOpenGL2_NewFrame();
+    auto& io=ImGui::GetIO();
+    io.DisplaySize=ImVec2(w,h);io.DisplayFramebufferScale=ImVec2(1,1);io.DeltaTime=1.f/60;
+    ImGui::NewFrame();
+    auto d=ImGui::GetForegroundDrawList();
+    auto f=g_hud_font?g_hud_font:ImGui::GetFont();
+    float s=fminf(w/530.f,fmaxf(.78f,h/900.f));
+    float a=fminf(1.f,fminf(remaining*18,(1-remaining)*35));
+    float end=right-(36-12*(1-a))*s,cy=bottom-51*s;
+    const char* label="PRESS AGAIN TO SKIP";
+    float x=end-largura_espacado(f,20*s,label,2*s)-16*s;
+    auto dark=cor(ImVec4(.01f,.008f,.008f,1),.9f*a);
+    d->AddRectFilledMultiColor({x-115*s,cy-23*s},{x-30*s,cy+23*s},0,dark,dark,0);
+    d->AddRectFilled({x-30*s,cy-23*s},{end,cy+23*s},dark);
+    for(int i=0;i<2;i++){
+        float l=x+(-44+12*i)*s;
+        d->AddTriangleFilled({l,cy-8*s},{l+11*s,cy},{l,cy+8*s},cor(F1_ACENTO,a*(.73f+.27f*cosf(remaining*22+i))));
+    }
+    espacado(d,f,20*s,{x,cy-10*s},cor(TEXTO,a),label,2*s);
+    d->AddLine({x,cy+20*s},{end,cy+20*s},cor(TEXTO,.22f*a),2*s);
+    d->AddLine({x,cy+20*s},{x+(end-x)*remaining,cy+20*s},cor(ACENTO_VIVO,a),2*s);
+    ImGui::Render();ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
 
 extern "C" void imgui_gun_target(int W,int H,float x,float y,int step)
@@ -2785,6 +2772,12 @@ extern "C" void imgui_desenha(MenuCfg* c)
     const bool vis = !so_caixa && ImGui::Begin("##rda_settings", NULL, wf);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
+#ifndef MENU_TESTE
+    if(vis && logbook::screen && !caixa){
+        g_f1_puxador.habilitado=false;
+        if(logbook::archive(D,s,fonte) && !journal_back()) aberto=false;
+    } else
+#endif
     if (vis)
     {
         g_f1_puxador.habilitado = false;
@@ -2819,8 +2812,8 @@ extern "C" void imgui_desenha(MenuCfg* c)
         d->AddLine(ImVec2(P0.x + LADO, P0.y), ImVec2(P0.x + LADO, P1.y), cor(F1_BORDA));
         d->AddRect(P0, P1, cor(F1_BORDA));
         d->AddRectFilledMultiColor(ImVec2(P0.x + 1, P0.y + 1), ImVec2(P1.x - 1, P0.y + 2.5f * s),
-                                  cor(F1_AZUL), cor(ImVec4(0.61f, 0.57f, 0.36f, 1)),
-                                  cor(ImVec4(0.61f, 0.57f, 0.36f, 1)), cor(F1_AZUL));
+                                  cor(F1_ACENTO), cor(ACENTO),
+                                  cor(ACENTO), cor(F1_ACENTO));
 
         ImGui::PushFont(fr, 16.5f * fonte * s / ImGui::GetStyle().FontScaleDpi);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(7 * s, 3 * s));
@@ -2838,11 +2831,11 @@ extern "C" void imgui_desenha(MenuCfg* c)
             const float ty = P0.y + 15 * s;
             const float fonte_cab = fminf(fonte, 1.15f);
             d->PushClipRect(ImVec2(P0.x, P0.y), ImVec2(P0.x + 58 * s, P0.y + TOPO), true);
-            d->AddText(fsemi, 18 * fonte_cab * s, ImVec2(P0.x + 17 * s, ty), cor(F1_AZUL), f1_nome_tecla());
+            d->AddText(fsemi, 18 * fonte_cab * s, ImVec2(P0.x + 17 * s, ty), cor(F1_ACENTO), f1_nome_tecla());
             d->PopClipRect();
             for (int i = 0; i < 6; ++i)
                 d->AddCircleFilled(ImVec2(P0.x + (60 + i % 2 * 5) * s, ty + (4 + i / 2 * 5) * s),
-                                   1.25f * s, cor(puxador ? F1_AZUL : F1_SECUNDARIO));
+                                   1.25f * s, cor(puxador ? F1_ACENTO : F1_SECUNDARIO));
             if (!compacto)
                 d->AddText(fsemi, 20 * fonte_cab * s, ImVec2(P0.x + LADO + MARGEM, ty), cor(TEXTO), "Dead Aim Settings");
             // search (Ctrl+F)
@@ -2902,8 +2895,8 @@ extern "C" void imgui_desenha(MenuCfg* c)
                     d->AddRectFilled(a, b, cor(F1_FUNDO));
                     d->AddRect(a, b, cor(F1_BORDA));
                 }
-                if (sel) d->AddRectFilled(a, ImVec2(a.x + 2 * s, b.y), cor(F1_AZUL));
-                const ImVec4 tinta = sel || i == CAT_INTERFACE ? F1_AZUL : hov ? TEXTO : F1_SECUNDARIO;
+                if (sel) d->AddRectFilled(a, ImVec2(a.x + 2 * s, b.y), cor(F1_ACENTO));
+                const ImVec4 tinta = sel ? F1_ACENTO : hov ? TEXTO : F1_SECUNDARIO;
                 const float mx = (a.x + b.x) * 0.5f;
                 const bool legenda = eh >= 36 * s;
                 icone_secao(d, i, ImVec2(mx, (a.y + b.y) * 0.5f - (legenda ? 7 * s : 0)),
@@ -2913,7 +2906,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
                     const float fs = 12 * fminf(fonte, 1.15f) * s;
                     const float tw = fsemi->CalcTextSizeA(fs, FLT_MAX, 0, g_cat_nome[i]).x;
                     d->AddText(fsemi, fs, ImVec2(mx - tw * 0.5f, (a.y + b.y) * 0.5f + 8 * s),
-                               cor(sel || i == CAT_INTERFACE ? TEXTO : tinta), g_cat_nome[i]);
+                               cor(sel ? TEXTO : tinta), g_cat_nome[i]);
                 }
                 else if (hov) ImGui::SetTooltip("%s", g_cat_nome[i]);
             }
@@ -2970,7 +2963,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
             const float px = a.x + MARGEM, w = b.x - a.x - 2 * MARGEM;
             float y = a.y + 24 * s;
             const char* titulo = g_ajuda && g_ajuda_titulo ? g_ajuda_titulo : g_buscando ? "Search" : g_cat_nome[g_secao];
-            d->AddText(fb, 20 * s * fonte, ImVec2(px, y), cor(F1_AZUL), titulo, NULL, w);
+            d->AddText(fb, 20 * s * fonte, ImVec2(px, y), cor(F1_ACENTO), titulo, NULL, w);
             y += fb->CalcTextSizeA(20 * s * fonte, FLT_MAX, w, titulo).y + 10 * s;
             d->AddRectFilled(ImVec2(px, y), ImVec2(px + w, y + 1), cor(F1_BORDA));
             y += 12 * s;
@@ -2983,7 +2976,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
                 const char* t = "APPLIES AFTER A RESTART";
                 const float tw2 = largura_espacado(fsemi, 11 * s, t, 1.8f * s);
                 d->AddRect(ImVec2(px, by), ImVec2(px + tw2 + 34 * s, by + bh), cor(F1_BORDA));
-                d->AddRectFilled(ImVec2(px + 12 * s, by + bh * 0.5f - 3 * s), ImVec2(px + 18 * s, by + bh * 0.5f + 3 * s), cor(F1_AZUL));
+                d->AddRectFilled(ImVec2(px + 12 * s, by + bh * 0.5f - 3 * s), ImVec2(px + 18 * s, by + bh * 0.5f + 3 * s), cor(F1_ACENTO));
                 espacado(d, fsemi, 11 * s, ImVec2(px + 26 * s, by + (bh - 11 * s) * 0.5f - 1), cor(TEXTO), t, 1.8f * s);
             }
         }
@@ -3011,7 +3004,7 @@ extern "C" void imgui_desenha(MenuCfg* c)
             static bool hq_ant; if (hq && !hq_ant) ui_som(0); hq_ant = hq;
             const float tq = anima(ImGui::GetID("##quit_hover"), hq ? 1.0f : 0.0f, 16.0f);
             d->AddRectFilled(qa, qb, cor(mistura(F1_PAINEL, ImVec4(0.16f, 0.21f, 0.27f, 1), tq)));
-            d->AddRect(qa, qb, cor(mistura(F1_BORDA, F1_AZUL, tq)));
+            d->AddRect(qa, qb, cor(mistura(F1_BORDA, F1_ACENTO, tq)));
             const ImVec2 ic(qa.x + 18 * s, (qa.y + qb.y) * 0.5f + 1 * s);
             const ImU32 icor = cor(TEXTO);
             d->PathArcTo(ic, 5.5f * s, -1.5708f + 0.75f, -1.5708f + 6.2832f - 0.75f, 16);

@@ -8,8 +8,9 @@ static void debug_areas(DebugScreen screen,float ix,float iy,float iw,float ih){
     uint64_t sample=__atomic_load_n(&pointer_debug_sample,__ATOMIC_ACQUIRE);
     float xy[2];memcpy(xy,&sample,sizeof sample);
     float x=xy[0],y=xy[1],k=screen==DBG_TITLE?titulo_k(iw,ih):1.f;
-    x=320+(x-320)/k;
-    auto p=[&](float a,float b){return ImVec2(ix+(320+(a-320)*k)*iw/640,iy+b*ih/480);};
+    float origin=screen==DBG_TITLE && g_titulo_estado==20?0.f:320.f;
+    x=origin+(x-origin)/k;
+    auto p=[&](float a,float b){return ImVec2(ix+(origin+(a-origin)*k)*iw/640,iy+b*ih/480);};
     ImDrawList* d=ImGui::GetForegroundDrawList();
     int hit=-1,selected=-1;
     auto mark=[&](MenuBox b,int id){
@@ -23,8 +24,8 @@ static void debug_areas(DebugScreen screen,float ix,float iy,float iw,float ih){
     };
     switch(screen){
     case DBG_TITLE:
-        selected=journal_hover?TITLE_JOURNAL:g_titulo_cursor;
-        for(int i=0;i<(g_titulo_estado==20?4:g_titulo_estado==22?3:0);i++){
+        selected=title_extra?title_extra:g_titulo_cursor;
+        for(int i=0;i<(g_titulo_estado==20?TITLE_QUIT+1:g_titulo_estado==22?3:0);i++){
             TitleRect r=title_rect(g_titulo_estado,i);
             mark({r.x-r.hw,r.y-r.hh,r.x+r.hw,r.y+r.hh},i);
         }
@@ -51,13 +52,13 @@ static void debug_areas(DebugScreen screen,float ix,float iy,float iw,float ih){
             selected=g_opt_atual;
             for(int i=0;i<g_opt_n && i<16;i++){
                 int id=g_opt_ids[i];
-                mark(menu_row(OPT_X0,OPT_X1,opt_linha_y(i,id),OPT_DY),id);
+                mark(opt_row(opt_linha_y(i,id)),id);
             }
         }
         break;
     case DBG_INVENTORY:
         selected=g_inv_foco?g_inv_col<<8:g_inv_menu;
-        for(int i=0;i<5;i++)mark(inventory_row(i),i);
+        for(int i=0;i<=INV_MAIN_MENU;i++)mark(inventory_row(i),i);
         if(!g_inv_pagina)for(int c=0;c<3;c++)for(int r=0;r<3;r++)mark(inventory_cell(c,r),((c+1)<<8)|r);
         break;
     case DBG_VIEW:

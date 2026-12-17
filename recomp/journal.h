@@ -10,6 +10,8 @@ void journal_event(unsigned id);
 void journal_init(const char *root);
 void journal_finish(void);
 void journal_open(void);
+int journal_back(void);
+void journal_close(void);
 void journal_frame(int w,int h,int hidden);
 unsigned present_intervals(float *ms,unsigned capacity);
 #ifdef __cplusplus

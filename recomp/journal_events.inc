@@ -40,7 +40,7 @@ static void journal_title(int state){
 }
 static int journal_allowed(void)
 {
-    if(!journal_disabled && (dev_ativo() || mod_cheats() || rd32(0x2DE148))){
+    if(!journal_disabled && (mod_cheats() || rd32(0x2DE148))){
         journal_disabled=1;run_history.flags=0;
         journal_history(&run_history);
         journal_block();

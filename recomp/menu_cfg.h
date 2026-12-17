@@ -55,33 +55,31 @@ int imgui_keybinds_wndproc(void* hwnd, unsigned msg, unsigned long long wp, long
 int imgui_keybinds_tecla(unsigned tecla);
 void imgui_keybinds_reinicia(void);
 void menu_keybinds_fecha(void);
-// sair do jogo: botão QUIT GAME nos menus do jogo (retângulo em pixels da janela) e a caixa de confirmação
-void imgui_botao_sair_ret(int W, int H, float r[4]);
-void imgui_botao_sair(int W, int H, int mx, int my);
 void imgui_pede_sair(int do_jogo);                // abre a caixa no próximo quadro do menu F1
 void ui_som(int tipo);                            // som da interface: 0 mover, 1 confirmar, 2 voltar
 // ---- the title's menus, drawn by the port (mods.c titulo_*: state of the game's title task) ----
-enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3, TITULO_OPTIONS = 6 };
+enum { TITULO_SOBRE = 1, TITULO_DECIDE = 2, TITULO_VOLTA = 3 };
 extern volatile int g_titulo_estado, g_titulo_pronto, g_titulo_cursor, g_titulo_min, g_titulo_max, g_titulo_cmd;
-extern int g_titulo_options_mouse;
+void imgui_skip(int w,int h,int right,int bottom,float remaining);
 int titulo_nativo(void);                          // 1 while the port draws the title's menu (the game's text hidden)
-extern volatile int journal_hover;
+extern volatile int title_extra;
 extern unsigned long long pointer_debug_sample;
 void imgui_titulo(int W, int H, float ix, float iy, float iw, float ih);   // over the game image (window pixels)
-// where the entries sit, in game-screen coordinates (640x480): the same spots as the game's text
+// where the entries sit, in game-screen coordinates (640x480): the main list is anchored to the left edge
 #define TITLE_JOURNAL 3
+#define TITLE_QUIT 4
 #define TITLE_Y(i) (TITULO_MENU_Y0+(i)*TITULO_MENU_DY)
 static inline float menu_y(float client_y,float top,float height,float lines){
     return (client_y-top)*lines/height;
 }
-#define TITULO_MENU_X 320.0f
-#define TITULO_MENU_Y0 324.0f                     // LOAD GAME, then every TITULO_MENU_DY
+#define TITULO_MENU_X 130.0f
+#define TITULO_MENU_Y0 288.0f                     // LOAD GAME, then every TITULO_MENU_DY
 #define TITULO_MENU_DY 34.0f
-#define TITULO_OPTIONS_Y 407.0f
+
 #define TITULO_DIF_Y 366.0f                       // EASY / NORMAL / HARD, centred on TITULO_DIF_X0 + i * TITULO_DIF_DX
 #define TITULO_DIF_X0 220.0f
 #define TITULO_DIF_DX 100.0f
-// the title's x scale on the picture: 1 on 4:3, less on a wider one (entries keep their 4:3 spacing around x 320)
+// the title's x scale on the picture: 1 on 4:3, less on a wider one (difficulty stays centered)
 static inline float titulo_k(float iw, float ih) { const float k = ih * (4.0f / 3.0f) / iw; return k < 1.0f ? k : 1.0f; }
 // Load Games (mods.c carga_*): the list's state and the pointer's commands (same kinds as the title)
 extern volatile int g_carga_cursor, g_carga_prompt, g_carga_sim, g_carga_max, g_carga_slots, g_carga_cmd;
@@ -168,6 +166,7 @@ extern volatile int g_inv_mouse;   // (column << 8) | row under the pointer, -1 
 int inv_nativo(void);
 void imgui_inv(int W, int H, float ix, float iy, float iw, float ih);
 // the game's layout (640x480): Menu Select entries, and the three columns whose rows scroll under a fixed cursor
+#define INV_MAIN_MENU 5
 #define INV_MENU_X0 30.0f
 #define INV_MENU_X1 107.0f
 #define INV_MENU_Y0 90.0f
@@ -266,7 +265,7 @@ static inline MenuBox inventory_cell(int col,int row){
     return b;
 }
 static inline int inv_item_em(float x,float y){
-    for(int i=0;i<5;i++) if(menu_contains(inventory_row(i),x,y))return i;
+    for(int i=0;i<=INV_MAIN_MENU;i++) if(menu_contains(inventory_row(i),x,y))return i;
     for(int c=0;c<3;c++)for(int r=0;r<3;r++)
         if(menu_contains(inventory_cell(c,r),x,y))return ((c+1)<<8)|r;
     return -1;
@@ -310,7 +309,7 @@ void imgui_opt(int W, int H, float ix, float iy, float iw, float ih);
 #define OPT_FONG_ID 26
 #define OPT_COSTUME_BACK 27
 extern unsigned g_costume_toggle;
-extern volatile int g_opt_keybinds_pedido;
+extern volatile int g_opt_keybinds_pedido, g_opt_pointer;
 int opt_vol_le(int qual);   // win_main.c: 0 master, 1 music, 2 sound effects
 static inline int opt_tem_valor(int id) { return id == OPT_BRUCE_ID || id == OPT_FONG_ID || id == 6 || id == 8 || id == 9 || (id >= OPT_VOL_ID && id < OPT_VOL_ID + 3); }
 static inline float opt_linha_y(int i, int id)
@@ -331,16 +330,23 @@ static inline int opt_perg_em(float gx, float gy)
 {   // 0 YES, 1 NO under the point, -1 none
     return menu_answer_at(gx,gy,OPT_PERG_BOTAO_Y,0,1);
 }
+static inline MenuBox opt_row(float y){
+    MenuBox b={OPT_X0,y-OPT_DY*.5f,OPT_X1,y+OPT_DY*.5f};
+    return b;
+}
+static inline float opt_arrow_x(int side){
+    return side<0 ? OPT_X1-150.f+OPT_SETA_W*.5f : OPT_X1-OPT_SETA_W*.5f;
+}
 static inline int opt_item_em(float gx, float gy, int* parte)
 {   // the id of the entry under the point (-1 none); *parte: -1 the left arrow, 1 the right one, 0 elsewhere
     if (parte) *parte = 0;
     if (gx < OPT_X0 || gx > OPT_X1) return -1;
     for (int i = 0; i < g_opt_n && i < 16; i++) {
         const int id = g_opt_ids[i]; const float y = opt_linha_y(i, id);
-        if (menu_contains(menu_row(OPT_X0,OPT_X1,y,OPT_DY),gx,gy)) {
+        if (menu_contains(opt_row(y),gx,gy)) {
             if (parte && opt_tem_valor(id)) {
-                if (gx >= OPT_X1 - OPT_SETA_W) *parte = 1;
-                else if (gx >= OPT_X1 - 150.0f && gx < OPT_X1 - 150.0f + OPT_SETA_W) *parte = -1;
+                if (gx >= opt_arrow_x(1)-OPT_SETA_W*.5f) *parte = 1;
+                else if (gx >= opt_arrow_x(-1)-OPT_SETA_W*.5f && gx < opt_arrow_x(-1)+OPT_SETA_W*.5f) *parte = -1;
             }
             return id;
         }
@@ -355,9 +361,7 @@ static inline TitleRect title_rect(int state,int i){
 }
 static inline int titulo_item_em(int estado, float gx, float gy)
 {
-    if (estado == 17 && fabsf(gx - 320.0f) <= 80 && fabsf(gy - TITULO_OPTIONS_Y) <= 15)
-        return OPT_KEYBINDS_ID;
-    for(int i=0;i<(estado==20?4:estado==22?3:0);i++){
+    for(int i=0;i<(estado==20?TITLE_QUIT+1:estado==22?3:0);i++){
         TitleRect r=title_rect(estado,i);
         if(gx>=r.x-r.hw && gx<r.x+r.hw && gy>=r.y-r.hh && gy<r.y+r.hh)return i;
     }

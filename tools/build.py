@@ -255,7 +255,7 @@ def main():
     src = os.path.join(resources, "rda.rc")
     obj = os.path.join(OBJ, "res.o")
     jobs.append((src, obj, [windres, "-I", rel(resources), "-i", rel(src), "-O", "coff", "-o", rel(obj)],
-                 [os.path.join(resources, "rda.ico")]))
+                 [os.path.join(resources, name) for name in ("rda.ico", "title.pcm")]))
     for backend in ("dx11_window", "dx12_window"):
         src = os.path.join(RECOMP, backend + ".cpp"); obj = os.path.join(OBJ, backend + ".o")
         headers = [backend + ".h", "dx_output.h"]

@@ -99,7 +99,8 @@ static float nitidez_efetiva(void) { return g_nitidez / 100.f * 0.5f; }
 static int g_gl_filtro_ap = -1;
 static volatile int g_menu, g_menu_sel; static DWORD g_menu_fechou;
 static int g_keybind_menu;
-int g_titulo_options_mouse;
+volatile int g_opt_pointer;
+
 static int g_teste_s;   // teste automático (config teste_segundos=N)
 static int g_imgui_ok; static float g_fps_val; static char g_gpu_nome[128];   // menu F1 no estilo dos ports de PC (Dear ImGui)
 extern int g_crosshair_style;
@@ -111,8 +112,8 @@ static PortHud g_hud_frames[3];
 void audio_volume(float v); void audio_volumes_grupos(float musica, float efeitos);
 extern volatile unsigned long g_flip_count;
 #include "journal.h"
-volatile int journal_hover;
-void title_open_journal(void){PostMessage(g_wnd,WM_MENU_APLICA,4,0);}
+volatile int title_extra;
+void title_open_extra(int item){PostMessage(g_wnd,WM_MENU_APLICA,item==TITLE_QUIT?3:4,0);}
 unsigned long long pointer_debug_sample;
 static char g_root[MAX_PATH];
 extern volatile uint32_t g_host_pad;   // botões do controle no formato do PS2 (lido pelo servidor de controle)
@@ -495,7 +496,7 @@ static char g_tecla_nome[12][64];
 static int g_tecla_vk[12];          // código de cada ação do launcher (0 = nenhuma)
 static int g_vk_menu_port = VK_F1;  // abre o menu do port (key_11)
 static unsigned char g_pc_keys[256], g_pc_key_taps[256];
-static int g_pc_bind[PC_N];
+static int g_pc_bind[PC_N], g_mouse_bind[PC_N]; // -1 inherits launcher, 0 clears, otherwise button mask
 static char g_pc_bind_path[MAX_PATH * 2];
 static const int g_pc_andar[] = { 'W', 'S', 'A', 'D' };
 static const int g_pc_setas[] = { VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT };
@@ -540,16 +541,15 @@ static int vk_seguro(int vk)
 {
     switch (vk)
     {
-    case VK_MOUSE_ESQ: return g_mb_esq && !g_mouse_trava; case VK_MOUSE_DIR: return g_mb_dir && !g_mouse_trava; case VK_MOUSE_MEIO: return g_mb_meio && !g_mouse_trava; case VK_MOUSE_LADO: return g_mb_lado && !g_mouse_trava;
+    case VK_MOUSE_ESQ: return g_mb_esq && !g_mouse_trava; case VK_MOUSE_DIR: return g_mb_dir && !g_mouse_trava; case VK_MOUSE_MEIO: return g_mb_meio && !g_mouse_trava; case VK_MOUSE_LADO: return (g_mb_lado&1) && !g_mouse_trava; case VK_MOUSE_LADO+1: return (g_mb_lado&2) && !g_mouse_trava;
     case 0: return 0;
     default: return (GetAsyncKeyState(vk) & 0x8000) != 0;
     }
 }
 
-void pc_bind_mouse(unsigned por_botao[PC_MOUSE_BUTTONS])
+static void mouse_mapping(unsigned por_botao[PC_MOUSE_BUTTONS])
 {
     memset(por_botao, 0, PC_MOUSE_BUTTONS * sizeof *por_botao);
-    if (g_lightgun) return;
     for (int i = 1; i < 11; ++i)
     {
         const int botao = g_tecla_vk[i] - VK_MOUSE_ESQ;
@@ -559,6 +559,20 @@ void pc_bind_mouse(unsigned por_botao[PC_MOUSE_BUTTONS])
     if (!por_botao[VK_MOUSE_MEIO - VK_MOUSE_ESQ])
         por_botao[VK_MOUSE_MEIO - VK_MOUSE_ESQ] = 1u << PC_RECARREGAR;
 
+    por_botao[4]=por_botao[3]; // the launcher groups the two side buttons
+    for(int a=0;a<PC_N;a++)if(g_mouse_bind[a]>=0){
+        for(int b=0;b<PC_MOUSE_BUTTONS;b++){
+            por_botao[b]&=~(1u<<a);
+            if(g_mouse_bind[a]&(1<<b))por_botao[b]|=1u<<a;
+        }
+    }
+}
+void pc_bind_mouse(unsigned por_botao[PC_MOUSE_BUTTONS]){
+    mouse_mapping(por_botao);
+}
+static void mouse_gameplay(unsigned por_botao[PC_MOUSE_BUTTONS]){
+    mouse_mapping(por_botao);
+    if(g_lightgun){memset(por_botao,0,PC_MOUSE_BUTTONS*sizeof(unsigned));return;}
     extern int g_mouse_separado;
     if (!g_mouse_separado)
         for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
@@ -581,17 +595,28 @@ static void pc_bind_carrega(void)
         snprintf(id, sizeof id, "action_%d", a);
         const unsigned vk = GetPrivateProfileIntA("Keyboard", id, -1, g_pc_bind_path);
         g_pc_bind[a] = pc_bind_valido(vk) ? (int)vk : -1;
+        unsigned mask=GetPrivateProfileIntA("Mouse",id,-1,g_pc_bind_path);
+        g_mouse_bind[a]=mask<(1u<<PC_MOUSE_BUTTONS)?(int)mask:-1;
     }
 }
 
-static void pc_bind_salva(void)
-{
-    char entradas[PC_N * 24 + 1] = {0};
-    int fim = 0;
-    for (int a = 0; a < PC_N; ++a)
-        fim += snprintf(entradas + fim, sizeof entradas - fim, "action_%d=%d", a, g_pc_bind[a]) + 1;
-    if (!WritePrivateProfileSectionA("Keyboard", entradas, g_pc_bind_path))
-        fprintf(stderr, "[keybind] Could not save keyboard settings (Windows error %lu)\n", GetLastError());
+static int bind_save(const char* section,const int values[PC_N]){
+    char entries[PC_N*24+1]={0};
+    int used=0;
+    for(int a=0;a<PC_N;a++)
+        used+=snprintf(entries+used,sizeof entries-used,"action_%d=%d",a,values[a])+1;
+    return WritePrivateProfileSectionA(section,entries,g_pc_bind_path)!=0;
+}
+int pc_bind_mouse_set(int action,int button){
+    if(action<0||action>=PC_N||button< -1||button>=PC_MOUSE_BUTTONS)return 0;
+    unsigned map[PC_MOUSE_BUTTONS];mouse_mapping(map);
+    if(button>=0){
+        for(int a=0;a<PC_N;a++)if(a!=action && (map[button]&(1u<<a)))return -1-a;
+    }
+    int old=g_mouse_bind[action];
+    g_mouse_bind[action]=button<0?0:1<<button;
+    if(!bind_save("Mouse",g_mouse_bind)){g_mouse_bind[action]=old;return -100;}
+    return 1;
 }
 
 int pc_bind_le(int acao)
@@ -619,17 +644,26 @@ int pc_bind_muda(int acao, unsigned vk)
     if (acao < 0 || acao >= PC_N || !pc_bind_valido(vk) ||
         (vk && g_imgui_ok && imgui_f1_usa_tecla(vk, 0))) return 0;
     for (int a = 0; a < PC_N; ++a)
-        if (a != acao && vk && pc_bind_usa(a, (int)vk)) return -1;
+        if (a != acao && vk && pc_bind_usa(a, (int)vk)) return -1-a;
+    int old=g_pc_bind[acao];
     g_pc_bind[acao] = (int)vk;
-    pc_bind_salva();
+    if(!bind_save("Keyboard",g_pc_bind)){g_pc_bind[acao]=old;return -100;}
     fprintf(stderr, "[keybind] action %d = VK %u\n", acao, vk);
     return 1;
 }
 
-void pc_bind_restaura(void)
+int pc_bind_restaura(void)
 {
-    for (int a = 0; a < PC_N; ++a) g_pc_bind[a] = -1;
-    pc_bind_salva();
+    int defaults[PC_N];
+    for(int a=0;a<PC_N;a++)defaults[a]=-1;
+    if(!bind_save("Keyboard",defaults))return 0;
+    if(!bind_save("Mouse",defaults)){
+        bind_save("Keyboard",g_pc_bind);
+        return 0;
+    }
+    memcpy(g_pc_bind,defaults,sizeof defaults);
+    memcpy(g_mouse_bind,defaults,sizeof defaults);
+    return 1;
 }
 
 static int pc_tecla(const unsigned char trava[256], int vk)
@@ -870,7 +904,7 @@ static int menu_mouse(uint32_t* b)
     // a time: press for two reads, then wait until the highlight moved (or give up: nothing there to reach)
     static struct { int on, clique, passos, fase, segura, linhas, espera, quer; uint32_t dir; float x, y; GsMenuItem antes; unsigned seq; } nav;
     static float hx = -1, hy = -1; static DWORD hover_t;
-    if (!g_mouse_on) return 0;
+    if (!g_mouse_on && !opt_nativa()) return 0;
     // The pointer is for menus only. Out of control without one on screen (a door, a cutscene, an event
     // camera, a death) moving the mouse used to bring it up over the picture all the same, and it stayed.
     // Now it comes up only over a menu, and goes away (the mouse captured again) a second after the menu.
@@ -932,7 +966,7 @@ static int menu_mouse(uint32_t* b)
             if (po) cl = cl ? cl : "";
         }
         if (cl && tx >= 0)
-        {   // (the window point too, so a test click reaches the QUIT GAME button's hit test)
+        {   // Mirror the test pointer in window coordinates.
             simulated=1; gx = tx; gy = ty;
             pt.x = (LONG)(g_img_x + tx * g_img_w / 640.0f); pt.y = (LONG)(g_img_y + ty * g_img_h / (g_progressivo ? 480.0f : 448.0f));
         }
@@ -950,19 +984,6 @@ static int menu_mouse(uint32_t* b)
             labs(pt.x-previous_press.x)*2<=GetSystemMetrics(SM_CXDOUBLECLK) &&
             labs(pt.y-previous_press.y)*2<=GetSystemMetrics(SM_CYDOUBLECLK)) clicou=0;
         else previous_press=pt;
-    }
-    if (g_imgui_ok)
-    {   // QUIT GAME, bottom right (menu_imgui.cpp draws it): a click there opens the quit box, never reaches the game
-        RECT cr; float r[4];
-        if (GetClientRect(g_wnd, &cr)) {
-            imgui_botao_sair_ret(cr.right, cr.bottom, r);
-            if (pt.x >= r[0] && pt.x <= r[2] && pt.y >= r[1] && pt.y <= r[3])
-            {
-                if (clicou) PostMessage(g_wnd, WM_MENU_APLICA, 3, 0);
-                nav.on = 0; hover_t = 0;
-                return 1;
-            }
-        }
     }
     // GS sprites and port overlays have different logical heights.
     const float sprite_y=gy;
@@ -1054,13 +1075,17 @@ static int menu_mouse(uint32_t* b)
     if (opt_nativa())
     {   // OPTION (the port's list): hovering an entry chooses it, a click opens it or, on a value's arrow (or the
         // value's row), changes the value (mods.c opt_gancho)
+        if (g_opt_tela < 0) return 1;
         if (g_opt_tela == 6)
         {   // RESTART's question: hovering YES / NO chooses it, a click confirms it (mods.c opt_pergunta)
             static float px_ant = -1, py_ant = -1;
             const int v = opt_perg_em(gx, gy);
-            const int mexeu = fabsf(gx - px_ant) > 0.5f || fabsf(gy - py_ant) > 0.5f; px_ant = gx; py_ant = gy;
+            const int mexeu = gx != px_ant || gy != py_ant; px_ant = gx; py_ant = gy;
             if (clicou && v >= 0) { __atomic_store_n(&g_opt_cmd, TITULO_DECIDE << 8 | v, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
-            else if (mexeu && v >= 0 && v != g_opt_perg) __atomic_store_n(&g_opt_cmd, TITULO_SOBRE << 8 | v, __ATOMIC_RELEASE);
+            else if (mexeu && v >= 0 && v != g_opt_perg) {
+                int idle = 0;
+                __atomic_compare_exchange_n(&g_opt_cmd,&idle,TITULO_SOBRE << 8 | v,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+            }
             nav.on = 0; hover_t = 0;
             return 1;
         }
@@ -1080,11 +1105,17 @@ static int menu_mouse(uint32_t* b)
         g_opt_sub_foco = 0;
         static float ox_ant = -1, oy_ant = -1;
         int parte = 0; const int id = opt_item_em(gx, gy, &parte);
-        const int mexeu = fabsf(gx - ox_ant) > 0.5f || fabsf(gy - oy_ant) > 0.5f; ox_ant = gx; oy_ant = gy;
+        g_opt_pointer=(id+1)*parte;
+        const int mexeu = gx != ox_ant || gy != oy_ant; ox_ant = gx; oy_ant = gy;
         if (clicou) { if (id >= 0) {
-            const int tipo = parte < 0 ? OPT_ESQ : parte > 0 ? OPT_DIR : TITULO_DECIDE;
-            __atomic_store_n(&g_opt_cmd, tipo << 8 | id, __ATOMIC_RELEASE); g_confirmou_t = parte ? 0 : GetTickCount(); } }
-        else if (mexeu && id >= 0 && id != g_opt_atual) __atomic_store_n(&g_opt_cmd, TITULO_SOBRE << 8 | id, __ATOMIC_RELEASE);
+            const int volume=id>=OPT_VOL_ID && id<OPT_VOL_ID+3;
+            const int tipo = parte < 0 ? OPT_ESQ : parte > 0 ? OPT_DIR : volume ? TITULO_SOBRE : TITULO_DECIDE;
+            __atomic_store_n(&g_opt_cmd, tipo << 8 | id, __ATOMIC_RELEASE); g_confirmou_t = opt_tem_valor(id) ? 0 : GetTickCount(); } }
+        else if (mexeu && id >= 0 && id != g_opt_atual) {
+            int pending=__atomic_load_n(&g_opt_cmd,__ATOMIC_ACQUIRE);
+            if(!pending || (pending>>8)==TITULO_SOBRE)
+                __atomic_compare_exchange_n(&g_opt_cmd,&pending,(TITULO_SOBRE<<8)|id,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        }
         nav.on = 0; hover_t = 0;
         return 1;
     }
@@ -1142,20 +1173,20 @@ static int menu_mouse(uint32_t* b)
         const float kx = titulo_k((float)g_img_w, (float)g_img_h);
         const int est = g_titulo_estado;
         const float ty = gy;
-        const int item = titulo_item_em(est, 320.0f + (gx - 320.0f) / kx, ty);
+        const int item = titulo_item_em(est, est==20 ? gx/kx : 320.0f + (gx - 320.0f) / kx, ty);
         const int mexeu = gx!=tx_ant || gy!=ty_ant;
         tx_ant=gx;ty_ant=gy;
-        if(est!=20 || clicou || (mexeu && item>=0)) journal_hover=est==20 && item==TITLE_JOURNAL;
-        if(est==20 && item==TITLE_JOURNAL){
-            if(clicou && g_titulo_pronto) PostMessage(g_wnd,WM_MENU_APLICA,4,0);
+        if(est!=20 || clicou || (mexeu && item>=0)) title_extra=est==20 && item>=TITLE_JOURNAL ? item : 0;
+        if(est==20 && item>=TITLE_JOURNAL){
+            if(clicou && g_titulo_pronto) title_open_extra(item);
             nav.on=0;return 1;
         }
-        g_titulo_options_mouse = est == 17 && item == OPT_KEYBINDS_ID;
+
 
         if (clicou)
         {
             int cmd = 0;
-            if (est == 17) { if (gx >= 0 && gx <= 640 && gy >= 0 && gy <= 480) cmd = (item == OPT_KEYBINDS_ID ? TITULO_OPTIONS : TITULO_DECIDE) << 8 | 0xFF; }
+            if (est == 17) { if (gx >= 0 && gx <= 640 && gy >= 0 && gy <= 480) cmd = TITULO_DECIDE << 8 | 0xFF; }
             else if (item >= 0) cmd = TITULO_DECIDE << 8 | item;
             if (cmd) { __atomic_store_n(&g_titulo_cmd, cmd, __ATOMIC_RELEASE); g_confirmou_t = GetTickCount(); }
         }
@@ -1385,7 +1416,7 @@ static void poll_input(void)
     // in play -> menu only once the game has given the player no command for a quarter of a second; back to
     // play at once. A slow frame in play used to flip to menu mode for an instant, and a held key or mouse
     // button (W, aim, fire) then stayed dead until it was let go.
-    int jogo = em_jogo_agora() || (jogo_ant == 1 && !em_menu_firme());
+    int jogo = !opt_nativa() && (em_jogo_agora() || (jogo_ant == 1 && !em_menu_firme()));
     if (jogo != jogo_ant)
     {
         for (int vk = 1; vk < 256; vk++) trava[vk] = g_pc_keys[vk];
@@ -1407,7 +1438,7 @@ static void poll_input(void)
     if (jogo && ativo)
     {
         unsigned por_botao[PC_MOUSE_BUTTONS];
-        pc_bind_mouse(por_botao);
+        mouse_gameplay(por_botao);
         acoes = teclado;
         for (int i = 0; i < PC_MOUSE_BUTTONS; ++i)
             if (por_botao[i] && vk_seguro(VK_MOUSE_ESQ + i)) acoes |= por_botao[i];
@@ -1444,7 +1475,7 @@ static void poll_input(void)
             else if (opt_nativa())
             {   // OPTION: right click goes back to the title, as the game's back
                 menu_mouse(&b);
-                if (dir != dir_ant && !g_mouse_trava) __atomic_store_n(&g_opt_cmd, TITULO_VOLTA << 8, __ATOMIC_RELEASE);
+                if (g_opt_tela >= 0 && dir != dir_ant && !g_mouse_trava) __atomic_store_n(&g_opt_cmd, TITULO_VOLTA << 8, __ATOMIC_RELEASE);
             }
             else if (pega_visivel())
             {   // GET ITEM: right click leaves the item (or goes on from a message), as the game's back
@@ -1538,9 +1569,9 @@ static void poll_input(void)
                 if (r && g_titulo_pronto && (g_titulo_estado == 20 || g_titulo_estado == 22))
                 {
                     int main_list=g_titulo_estado==20;
-                    int alvo = (main_list && journal_hover ? TITLE_JOURNAL : g_titulo_cursor) + (r > 0 ? -1 : 1);
-                    if(main_list && alvo>=TITLE_JOURNAL){journal_hover=1;alvo=g_titulo_cursor;}
-                    else journal_hover=0;
+                    int alvo = (main_list && title_extra ? title_extra : g_titulo_cursor) + (r > 0 ? -1 : 1);
+                    if(main_list && alvo>=TITLE_JOURNAL){title_extra=alvo>TITLE_QUIT?TITLE_QUIT:alvo;alvo=g_titulo_cursor;}
+                    else title_extra=0;
                     if (alvo < g_titulo_min) alvo = g_titulo_min; if (alvo > g_titulo_max) alvo = g_titulo_max;
                     if (alvo != g_titulo_cursor) __atomic_store_n(&g_titulo_cmd, TITULO_SOBRE << 8 | alvo, __ATOMIC_RELEASE);
                 }
@@ -1688,6 +1719,10 @@ static void poll_input(void)
         if (queued[k] > 8) queued[k] = 8;
     }
     prev = b;
+    static uint32_t last_title_pad;
+    if(ativo && !g_menu && (pad & ~last_title_pad) && g_titulo_estado==17 && g_titulo_pronto && titulo_nativo())
+        __atomic_store_n(&g_titulo_cmd,(TITULO_DECIDE<<8)|255,__ATOMIC_RELEASE);
+    last_title_pad=pad;
     out |= pad;
     filme_protege_pulo(out, pad);
     {   // diagnóstico: RDA_RAM_VS="v1,v2,..." grava a RAM do EE em logs\ram_<v>.bin nesses VSyncs
@@ -1722,14 +1757,16 @@ static void mouse_botoes(USHORT f)
         if (nlog++ < 40) fprintf(stderr, "[mouse] esquerdo apertado\n"); }
     if (f & RI_MOUSE_RIGHT_BUTTON_DOWN) { g_mb_dir = 1; g_mb_dir_toques++; if (nlog++ < 40) fprintf(stderr, "[mouse] direito apertado\n"); }
     if (f & RI_MOUSE_MIDDLE_BUTTON_DOWN) g_mb_meio = 1;
-    if (f & (RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN)) g_mb_lado = 1;
+    if (f & RI_MOUSE_BUTTON_4_DOWN) g_mb_lado |= 1;
+    if (f & RI_MOUSE_BUTTON_5_DOWN) g_mb_lado |= 2;
     // Record press and release separately, even if both arrive before the next window tick.
     if ((g_shoulder_aim || g_lightgun) && (f & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
         RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN))) poll_input();
     if (f & RI_MOUSE_LEFT_BUTTON_UP)    { g_mb_esq = 0; if (nlog++ < 40) fprintf(stderr, "[mouse] esquerdo solto\n"); }
     if (f & RI_MOUSE_RIGHT_BUTTON_UP)   { g_mb_dir = 0; if (nlog++ < 40) fprintf(stderr, "[mouse] direito solto\n"); }
     if (f & RI_MOUSE_MIDDLE_BUTTON_UP)   g_mb_meio = 0;
-    if (f & (RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP)) g_mb_lado = 0;
+    if (f & RI_MOUSE_BUTTON_4_UP) g_mb_lado &= ~1;
+    if (f & RI_MOUSE_BUTTON_5_UP) g_mb_lado &= ~2;
     if ((g_shoulder_aim || g_lightgun) && (f & (RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
         RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP))) poll_input();
 }
@@ -2740,7 +2777,10 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
     }
     {   // a movie: the first new press only asks for a second one (filme_protege_pulo)
         const DWORD ate = g_aviso_pular_ate;
-        if (ate && (LONG)(ate - GetTickCount()) > 0 && g_font && !g_menu)
+        const LONG left=(LONG)(ate-GetTickCount());
+        if(ate && left>0 && !g_menu && g_imgui_ok)
+            imgui_skip(W,H,ox+dw<W?ox+dw:W,oy+dh<H?oy+dh:H,left/3000.f);
+        else if (ate && left > 0 && g_font && !g_menu)
         {
             static const char txt[] = "PRESS AGAIN TO SKIP";
             const int n = (int)sizeof txt - 1, tw = g_fps_largura(txt), pad = 8, alt = g_font_alt;
@@ -2810,7 +2850,7 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
         {
             const float kx = (float)W / cr.right, ky = (float)H / cr.bottom;
             glViewport(0, 0, W, H);
-            imgui_opt(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
+            if (g_opt_tela >= 0) imgui_opt(W, H, g_img_x * kx, g_img_y * ky, g_img_w * kx, g_img_h * ky);
         }
     }
     else if (!g_menu && g_imgui_ok && cartao_nativo())
@@ -2835,19 +2875,6 @@ static void gl_compose(int W, int H, int ox, int oy, int dw, int dh, const uint3
     }
     if (!keybinds && !g_menu && g_imgui_ok) { extern void imgui_dev_overlay(int, int); glViewport(0, 0, W, H); imgui_dev_overlay(W, H); }   // dev mode overlay (menu_dev.inc)
     if (g_menu) { if (g_imgui_ok) { glViewport(0, 0, W, H); menu_imgui(W, H); } else if (g_font) menu_desenha_gl(W, H); }
-    else if (!keybinds && g_menu_cursor)
-    {   // the game's menus with the port's pointer: QUIT GAME in the bottom right corner, then the pointer
-        if (g_imgui_ok) {
-            POINT pt = { -1, -1 }; RECT cr;
-            if (GetCursorPos(&pt)) ScreenToClient(g_wnd, &pt);
-            if (GetClientRect(g_wnd, &cr) && cr.right > 0 && cr.bottom > 0)
-            {   // (window pixels, scaled to the picture being drawn)
-                const int mx = (int)((float)pt.x * W / cr.right), my = (int)((float)pt.y * H / cr.bottom);
-                glViewport(0, 0, W, H);
-                imgui_botao_sair(W, H, mx, my);
-            }
-        }
-    }
     if(g_imgui_ok) journal_frame(W,H,g_menu || keybinds || inv_nativo() || mv_visivel() || fv_visivel() || opt_nativa() || carga_nativa() || titulo_nativo());
     if (ponteiro_proprio()) desenha_ponteiro(W, H);
     if (g_imgui_ok) imgui_f1_overlay(W, H, g_menu || keybinds);
@@ -3112,10 +3139,11 @@ static void txt_1252(const char* in, char* out, int n)
 static void menu_abre(int on)
 {
     if (!on) {
+        journal_close();
         gun_step = gun_from_options = 0;
         g_menu_toques_ant=g_mb_esq_toques;
         g_mouse_trava=g_mb_esq || g_mb_dir || g_mb_meio || g_mb_lado;
-        journal_hover=0;
+        title_extra=0;
     }
     g_menu = on;
     if (g_lightgun && on) poll_lightgun(0);
@@ -3276,7 +3304,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     if (g_menu && g_imgui_ok)
     {   // menu aberto: teclado e mouse vão para o menu (o jogo não recebe nada)
-        if (m == WM_KEYDOWN && wp == VK_ESCAPE) { menu_abre(0); InvalidateRect(h, 0, FALSE); return 0; }
+        if (m == WM_KEYDOWN && wp == VK_ESCAPE) { if (!(lp & (1L<<30)) && !journal_back()) menu_abre(0); InvalidateRect(h, 0, FALSE); return 0; }
         if (m == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }   // the menu draws its own pointer
         int usou = imgui_wndproc(h, m, (unsigned long long)wp, (long long)lp);
         if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_KEYUP || m == WM_CHAR) { InvalidateRect(h, 0, FALSE); if (m != WM_KEYDOWN || wp != VK_F11) return 0; }
@@ -3285,9 +3313,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     if (!g_menu && tecla_down && !(lp & (1L << 30)))
     {
         if (wp=='J' && g_imgui_ok && titulo_nativo() && g_titulo_estado==20) {journal_open();menu_abre(1);return 0;}
-        if (wp == 'O' && titulo_nativo() && g_titulo_estado == 17 && g_titulo_pronto)
+        if (m==WM_KEYDOWN && (wp<VK_F1 || wp>VK_F24) && wp!=VK_LWIN && wp!=VK_RWIN &&
+            titulo_nativo() && g_titulo_estado==17 && g_titulo_pronto)
         {
-            __atomic_store_n(&g_titulo_cmd, TITULO_OPTIONS << 8, __ATOMIC_RELEASE);
+            __atomic_store_n(&g_titulo_cmd,(TITULO_DECIDE<<8)|255,__ATOMIC_RELEASE);
             return 0;
         }
         if (wp == VK_TAB && opt_nativa() && g_titulo_estado == 26 && g_opt_tela == 0)
@@ -3391,14 +3420,14 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         const int ativa = LOWORD(wp) != WA_INACTIVE && !HIWORD(wp);
         if(mute_background) audio_volume(ativa?g_volume/100.f:0.f);
         g_menu_toques_ant=g_mb_esq_toques;
-        journal_hover=0;
+        title_extra=0;
         prende_mouse(ativa && !ponteiro_proprio());
         if (ativa && ponteiro_proprio()) cursor_os(0);
         break;
     }
     case WM_KILLFOCUS:
         g_menu_toques_ant=g_mb_esq_toques;
-        journal_hover=0;g_confirmou_t=0;
+        title_extra=0;g_confirmou_t=0;
         g_pad_needs_release = 1;
         if (g_lightgun) poll_lightgun(0);
         prende_mouse(0); cursor_os(1); g_mb_esq = g_mb_dir = g_mb_meio = g_mb_lado = 0;
@@ -3408,7 +3437,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_SETCURSOR: if (LOWORD(lp) == HTCLIENT) { SetCursor(cursor_some() ? NULL : LoadCursor(0, IDC_ARROW)); return TRUE; } break;
     case WM_SIZE: case WM_MOVE:
         g_menu_toques_ant=g_mb_esq_toques;
-        journal_hover=0;
+        title_extra=0;
         g_confirmou_t=0;
         if (m == WM_SIZE && g_wnd_saida && LOWORD(lp) && HIWORD(lp)) SetWindowPos(g_wnd_saida, 0, 0, 0, LOWORD(lp), HIWORD(lp), SWP_NOZORDER | SWP_NOACTIVATE);
         if (g_mouse_preso) { prende_mouse(0); prende_mouse(1); }
@@ -3838,6 +3867,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     g_ws_atual = gsgl_cfg_wide = g_ws;
     _putenv(g_ws ? "RDA_WIDESCREEN=1" : "RDA_WIDESCREEN=0");
     { extern char g_dump_req_path[512]; snprintf(g_dump_req_path, sizeof g_dump_req_path, "%s\\logs\\abre_mira.gsd", g_root); }   // diagnóstico (mods.c)
+    extern void ui_audio_config(int*,int*);
+    ui_audio_config(&g_ui_sons,&g_volume);
     journal_init(g_root);
     { extern char g_mc_dir[512]; snprintf(g_mc_dir, sizeof g_mc_dir, "%s\\saves\\cartao_slot1", g_root); }   // memory card do slot 1 (mc_hle.c)
     { extern char g_aim_pose_path[512]; snprintf(g_aim_pose_path, sizeof g_aim_pose_path, "%s\\config\\aim_pose.bin", g_root); }   // pose de mira guardada (shoulder.inc)

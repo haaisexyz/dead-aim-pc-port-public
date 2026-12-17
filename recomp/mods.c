@@ -975,8 +975,6 @@ static void titulo_gancho(Ctx* c)
     const uint32_t o = c->r[4].uw;
     if (!ok_end(o) || !ok_end(o + 0x9C0)) return;
     const int est = (int)rd32(o + 0x79C), fase = (int)rd32(o + 0x7B0);
-    static int abrir_options;
-    if (est < 17 || est > 20) abrir_options = 0;
     if (est != 26)
     {
         uint32_t palavras[3];
@@ -989,12 +987,12 @@ static void titulo_gancho(Ctx* c)
         }
     }
     int cmd = __atomic_exchange_n(&g_titulo_cmd, 0, __ATOMIC_ACQ_REL);
-    if(est!=20)journal_hover=0;
+    if(est!=20)title_extra=0;
     if(est==20 && fase==0 && ok_end(c->r[5].uw) && ok_end(c->r[6].uw)){
         const uint32_t pressed=rd32(c->r[5].uw), repeat=rd32(c->r[6].uw);
         const unsigned arrows=(pressed|repeat)&(PC_UI_UP|PC_UI_DOWN);
         const int dir=arrows==PC_UI_DOWN?1:arrows==PC_UI_UP?-1:0;
-        const int confirm=journal_hover && (pressed&(PC_UI_CONFIRM|PC_UI_START));
+        const int confirm=(pressed&(PC_UI_CONFIRM|PC_UI_START)) ? title_extra : 0;
         if(confirm || dir){
             for(int i=5;i<=7;i++){
                 uint32_t p=c->r[i].uw;
@@ -1002,19 +1000,19 @@ static void titulo_gancho(Ctx* c)
             }
             wr32(o+0x96C,0);
             if(confirm){
-                extern void title_open_journal(void);
+                extern void title_open_extra(int item);
                 cmd=0;
                 titulo_som(c,f_0016FDFC);
-                title_open_journal();
+                title_open_extra(confirm);
             }else{
                 int first=(int)rd32(o+0x7C8),cur=(int)rd32(o+0x7C4);
-                int next=(journal_hover?TITLE_JOURNAL:cur)+dir;
-                if(next<first)next=TITLE_JOURNAL;
-                if(next>TITLE_JOURNAL)next=first;
-                int was=journal_hover;
-                journal_hover=next==TITLE_JOURNAL;
-                cmd=journal_hover?0:((TITULO_SOBRE<<8)|next);
-                if(journal_hover || (was && next==cur))titulo_som(c,f_0016FDA0);
+                int next=(title_extra?title_extra:cur)+dir;
+                if(next<first)next=TITLE_QUIT;
+                if(next>TITLE_QUIT)next=first;
+                int was=title_extra;
+                title_extra=next>=TITLE_JOURNAL ? next : 0;
+                cmd=title_extra?0:((TITULO_SOBRE<<8)|next);
+                if(title_extra || (was && next==cur))titulo_som(c,f_0016FDA0);
             }
         }
     }
@@ -1023,11 +1021,10 @@ static void titulo_gancho(Ctx* c)
     {
         const int tipo = cmd >> 8, item = cmd & 0xFF, cur = (int)rd32(o + 0x7C4);
         wr32(o + 0x96C, 0);   // the pointer counts as the player being there: no attract demo
-        if (est == 17 && (tipo == TITULO_DECIDE || tipo == TITULO_OPTIONS))
+        if (est == 17 && tipo == TITULO_DECIDE)
         {
             if (titulo_sel(o + 0x79C, 0x12))
             {
-                abrir_options = tipo == TITULO_OPTIONS;
                 titulo_som(c, f_0016FDFC);
             }
         }
@@ -1059,14 +1056,12 @@ static void titulo_gancho(Ctx* c)
             {   titulo_som(c, f_0016FE58); titulo_sel(o + 0x79C, 0x12); }
         }
     }
-    // State 18 initializes the title. Once ready, enter its original Options task.
-    if (abrir_options && est == 20 && fase == 0)
-    {
-        abrir_options = 0;
-        titulo_sel(o + 0x7C4, 2);
-        titulo_sel(o + 0x79C, 25);
-    }
     if (est == 5) cartao_gancho(c, o);
+    // Observe the committed transition for both native pad and port input.
+    if(g_titulo_estado==22 && rd32(o+0x79C)==27){
+        extern void audio_title_confirm(void);
+        audio_title_confirm();
+    }
     g_titulo_estado = (int)rd32(o + 0x79C); g_titulo_fase = (int)rd32(o + 0x7B0);
     { extern volatile int g_carga_viu_lista; if (g_titulo_estado != 24) g_carga_viu_lista = 0; }
     { const int e2 = g_titulo_estado, f2 = g_titulo_fase; g_titulo_pronto = (e2 == 17 && f2 == 1) || (e2 == 20 && f2 == 0) || e2 == 22; }
@@ -1447,6 +1442,9 @@ static void opt_extra_teclas(Ctx* c, uint32_t anel, int n, uint32_t palavra, uin
     else if ((int)rd32(anel) == depois && depois != 9 && (ev & CIMA)) { s_opt_vol = ultimo; tira = CIMA; titulo_som(c, f_0016FDA0); }
     if (tira) { wr32(palavra, w & ~tira); if (ok_end(repete)) wr32(repete, rw & ~tira); }
 }
+// A shortcut into the native restart question. Never synthesize a YES.
+static unsigned long inv_return_at;
+static int inv_return_phase;
 static void opt_gancho(Ctx* c)
 {
     const uint32_t o = c->r[4].uw, palavra = c->r[5].uw, anel = o + 0x7EC;
@@ -1456,7 +1454,17 @@ static void opt_gancho(Ctx* c)
       extern volatile float g_gs_escuro;
       if (lg && g_vsync_count % 10 == 0) fprintf(stderr, "[opt] esc %.2f v%lu tela %d\n", (double)g_gs_escuro, g_vsync_count, tela); }
     if (tela == 1 || tela == 2 || tela == 4) { opt_sub(c, o, palavra, tela); return; }
-    if (tela == 6) { opt_pergunta(c, o, palavra); return; }
+    if(g_titulo_estado==26 || g_vsync_count-inv_return_at>180)inv_return_phase=0;
+    if (tela == 6) {
+        if(inv_return_phase==2){
+            inv_return_phase=3;
+            wr32(o+0xAC4,1);
+            if(ok_end(palavra))wr32(palavra,0);
+            __atomic_store_n(&g_opt_cmd,0,__ATOMIC_RELEASE);
+        }
+        if(inv_return_phase==3)inv_return_at=g_vsync_count;
+        opt_pergunta(c, o, palavra); return;
+    }
     if (tela != 0) return;
     if (rd32(anel + 0x48) > 16) return;
     opt_poda(anel);
@@ -1472,6 +1480,14 @@ static void opt_gancho(Ctx* c)
     if (s_opt_vol < primeiro || s_opt_vol > ultimo) s_opt_vol = 0;
     if (!costumes) costume_focus = 0;
     int cmd = __atomic_exchange_n(&g_opt_cmd, 0, __ATOMIC_ACQ_REL);
+    const int shortcut = inv_return_phase != 0;
+    if(inv_return_phase==1){
+        inv_return_phase=2;
+        cmd=(TITULO_DECIDE<<8)|12;
+    }else if(inv_return_phase==3){
+        inv_return_phase=4;
+        cmd=TITULO_VOLTA<<8;
+    }else if(shortcut) cmd=0;
     if (costume_focus) {
         if (costume_input(c, palavra, c->r[6].uw, cmd)) return;
         cmd = 0;
@@ -1496,7 +1512,7 @@ static void opt_gancho(Ctx* c)
             {
                 if (tipo == TITULO_DECIDE) __atomic_store_n(&g_opt_keybinds_pedido, 1, __ATOMIC_RELEASE);
             }
-            else if ((tipo == OPT_ESQ || tipo == OPT_DIR) && opt_vol_muda(id - OPT_VOL_ID, tipo == OPT_ESQ ? -5 : 5)) titulo_som(c, f_0016FDA0);
+            else if ((tipo == OPT_ESQ || tipo == OPT_DIR) && opt_vol_muda(id - OPT_VOL_ID, tipo == OPT_ESQ ? -1 : 1)) titulo_som(c, f_0016FDA0);
         }
         else if (opt_gira(anel, n, id))
         {
@@ -1522,7 +1538,7 @@ static void opt_gancho(Ctx* c)
         for (int i = 0; i < m; i++) g_opt_ids[i] = ids[i];
         g_opt_n = m;
     }
-    g_opt_atual = s_opt_vol ? s_opt_vol : (int)rd32(anel); g_opt_tela = 0;
+    g_opt_atual = s_opt_vol ? s_opt_vol : (int)rd32(anel); g_opt_tela = shortcut ? -1 : 0;
     { static int lg = -1; if (lg < 0) lg = getenv("RDA_OPT_LOG") != NULL;
       if (lg && g_vsync_count % 30 == 0) { fprintf(stderr, "[opt] v%lu n %d atual %d ids", g_vsync_count, n, g_opt_atual); for (int i = 0; i < n; i++) fprintf(stderr, " %d", g_opt_ids[i]); fputc(10, stderr); } }
     g_opt_som = (int)rd32(0x2DDFA0); g_opt_vib = (int)rd32(0x2DDFB4); g_opt_leg = (int)rd32(0x2DDFB8);
@@ -1563,6 +1579,7 @@ static void inv_pai_gancho(Ctx* c)
     const uint32_t o = c->r[4].uw, palavra = c->r[5].uw, f = o + 0x7D8;
     if (!ok_end(o) || !ok_end(o + 0x7E0) || rd32(o + 0x798) != 0x2F74B0 || !inv_filho_ok(f) || !rd32(0x2DE188)) return;
     const int foco = (int)rd32(o + 0x7C4), pagina = (int)rd32(o + 0x79C);
+    if(inv_return_phase==4) inv_return_phase=0;
     int cmd = __atomic_exchange_n(&g_inv_cmd, 0, __ATOMIC_ACQ_REL);
     {   // test: RDA_INV_VOLTA="v1,v2,..." sends the right click's back at those VSyncs
         static const char* e = (const char*)1; static unsigned long feito;
@@ -1570,6 +1587,31 @@ static void inv_pai_gancho(Ctx* c)
         for (const char* q = e; q && *q; ) { char* fim; const unsigned long v = strtoul(q, &fim, 10); if (fim == q) break;
             if (g_vsync_count >= v && feito < v) { feito = v; cmd = INV_VOLTA << 16; fprintf(stderr, "[inv] volta v%lu\n", g_vsync_count); }
             q = *fim == ',' ? fim + 1 : fim; }
+    }
+    // The sixth row belongs to the port. The game only accepts indices 0..4.
+    static int main_row;
+    if(g_vsync_count-g_inv_v>4 || foco!=0)main_row=0;
+    if(pagina>=0 && pagina<=2 && foco==0 && ok_end(palavra) && ok_end(c->r[6].uw)){
+        uint32_t repeat=c->r[6].uw,press=rd32(palavra),moves=rd32(repeat);
+        int row=(int)rd32(o+0x7B0);
+        int wheel=(cmd>>16)==INV_RODA;
+        int dir=wheel?((cmd&256)?1:-1):(moves&PC_UI_DOWN)?1:(moves&PC_UI_UP)?-1:0;
+        if(dir && (main_row || (row==4 && dir>0) || (row==0 && dir<0))){
+            if(main_row)titulo_sel(o+0x7B0,dir>0?0:4);
+            main_row=!main_row;
+            wr32(repeat,moves&~(PC_UI_UP|PC_UI_DOWN));
+            wr32(palavra,press&~(PC_UI_UP|PC_UI_DOWN));
+            if(wheel)cmd=0;
+            titulo_som(c,f_0016FDA0);
+        }else if(main_row && (press&PC_UI_CONFIRM)){
+            cmd=(INV_MENU<<16)|(INV_MAIN_MENU<<8);
+            wr32(palavra,press&~PC_UI_CONFIRM);
+        }
+        if(main_row)wr32(repeat,rd32(repeat)&~PC_UI_RIGHT);
+    }
+    if((cmd>>16)==INV_SOBRE_MENU || (cmd>>16)==INV_MENU){
+        main_row=((cmd>>8)&255)==INV_MAIN_MENU;
+        if(main_row && (cmd>>16)==INV_SOBRE_MENU){cmd=0;titulo_som(c,f_0016FDA0);}
     }
     if (s_inv_tempo > 0 && --s_inv_tempo == 0) inv_limpa();
     if (cmd && pagina >= 0 && pagina <= 2)
@@ -1612,11 +1654,17 @@ static void inv_pai_gancho(Ctx* c)
     if (s_inv_sai && foco == 0) s_inv_sai = 0;
     if (s_inv_menu >= 0 && foco == 0)
     {   // Menu Select: the entry, then the game's decide (ITEM goes into the columns, MAP / FILE / OPTION open, EXIT closes)
+        if(s_inv_menu==INV_MAIN_MENU){
+            main_row=0;
+            inv_return_at=g_vsync_count;
+            inv_return_phase=1;
+            s_inv_menu=3; // OPTION
+        }
         if ((int)rd32(o + 0x7B0) != s_inv_menu) titulo_sel(o + 0x7B0, s_inv_menu);
         if (ok_end(palavra)) wr32(palavra, rd32(palavra) | 1u << 21);
         s_inv_menu = -1;
     }
-    g_inv_foco = foco; g_inv_pagina = pagina; g_inv_menu = (int)rd32(o + 0x7B0);
+    g_inv_foco = foco; g_inv_pagina = pagina; g_inv_menu = main_row ? INV_MAIN_MENU : (int)rd32(o + 0x7B0);
     { static int lg = -1; if (lg < 0) lg = getenv("RDA_INV_LOG") != NULL;
       extern volatile int g_inv_mouse, g_inv_pisos_n; extern volatile float g_inv_pisos_y[8];
       if (lg && g_vsync_count % 20 == 0) fprintf(stderr, "[inv] v%lu foco %d pagina %d pisos %d (%.0f %.0f %.0f) rato %X topo %d\n", g_vsync_count, foco, pagina, g_inv_pisos_n, g_inv_pisos_y[0], g_inv_pisos_y[1], g_inv_pisos_y[2], g_inv_mouse, g_inv_vtopo); }

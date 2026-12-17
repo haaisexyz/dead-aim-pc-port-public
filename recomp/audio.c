@@ -52,6 +52,22 @@ void iop_ram_write(uint32_t dst, const uint8_t* src, uint32_t n)
 static struct { volatile int on; uint32_t addr, size; volatile uint64_t frames; } bt;
 static int g_dev_on;            // há um dispositivo de som consumindo as amostras?
 static float g_vol_master = 1.0f;
+static float title_gain=1.f;
+static const int16_t* title_pcm;
+static unsigned title_left;
+void audio_title_confirm(void){
+#ifdef _WIN32
+    // Title bank pistol shot, mono signed PCM at the mixer's 48 kHz.
+    HRSRC res=FindResourceW(NULL,MAKEINTRESOURCEW(101),MAKEINTRESOURCEW(10));
+    if(!res)return;
+    HGLOBAL data=LoadResource(NULL,res);
+    const int16_t* samples=data?(const int16_t*)LockResource(data):NULL;
+    if(!samples)return;
+    audio_trava();
+    title_pcm=samples;title_left=SizeofResource(NULL,res)/sizeof(*samples);
+    audio_destrava();
+#endif
+}
 #ifdef _WIN32
 static int audio_bench;
 static unsigned long audio_peak, audio_queue_empty;
@@ -62,7 +78,7 @@ unsigned long audio_device_underruns(void)
 #endif
 void audio_volume(float v) { if (v < 0) v = 0; if (v > 1) v = 1; audio_trava(); g_vol_master = v; audio_destrava(); }   // menu F1
 void spu_volumes(float musica, float efeitos);   // spu.c
-void audio_volumes_grupos(float musica, float efeitos) { audio_trava(); spu_volumes(musica, efeitos); audio_destrava(); }   // menu F1: música / efeitos
+void audio_volumes_grupos(float musica, float efeitos) { audio_trava(); title_gain=efeitos; spu_volumes(musica, efeitos); audio_destrava(); }   // menu F1: música / efeitos
 
 // controle de fluxo: cada bloco de 1 KB (256 amostras por canal) só toca de novo depois que o jogo o
 // reescreveu. Se o jogo atrasar, o som espera (silêncio curto) em vez de repetir dados velhos — os
@@ -180,6 +196,10 @@ void audio_mix(int16_t* out, int frames)
         audio_trava();
         bt_mix(acc, n);
         spu_mix(acc, n);
+        for(int i=0;i<n && title_left;i++,title_left--){
+            int sample=(int)(*title_pcm++ * title_gain);
+            acc[2*i]+=sample;acc[2*i+1]+=sample;
+        }
         float volume = g_vol_master;
         audio_destrava();
         for (int i = 0; i < n * 2; i++)

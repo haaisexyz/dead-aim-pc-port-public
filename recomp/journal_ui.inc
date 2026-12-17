@@ -67,67 +67,21 @@ static void consume(){
  }
  if(changed)save();
 }
-static const char* group(unsigned i){return i<3?"Combat":i<12?"Exploration":i<21||i==32?"Equipment":"Story";}
+static int category_id(unsigned i){
+ unsigned slot=goals[i].slot;
+ return slot<3?3:slot<12?4:slot<21||slot==32?5:6;
+}
+static bool hidden_goal(unsigned i){return goals[i].slot==11||goals[i].slot==19;}
+static const char* group(unsigned i){
+ static const char* labels[]={"Combat","Exploration","Equipment","Story"};
+ return labels[category_id(i)-3];
+}
 static void badge(ImDrawList* d,ImVec2 p,float r,unsigned id,bool on){
- ImU32 c=on?IM_COL32(242,180,97,255):IM_COL32(128,135,146,255);
+ ImU32 c=on?cor(F1_ACENTO):cor(APAGADO);
  d->AddNgon(p,r,c,4+id%5,1.6f);
  for(int i=0;i<6;i++) if((id+1)&(1<<i)){
     float a=i*1.04719755f;
     d->AddCircleFilled(ImVec2(p.x+r*.48f*cosf(a),p.y+r*.48f*sinf(a)),r*.13f,c);
- }
-}
-static void panel(){
- consume();
- unsigned total=state.progress(N-1)+(state.date[N-1]!=0);
- ImGui::Text("ACHIEVEMENTS   %u / %d    %.1f%%",total,N,100.f*total/float(N));
- ImGui::ProgressBar(float(total)/float(N),ImVec2(-1,4),"");
- if(InterlockedCompareExchange(&failed,0,0))ImGui::TextUnformatted("Progress could not be saved.");
- bool toast=!(state.options&1),sound=!(state.options&2);
- if(ImGui::Checkbox("Notifications",&toast)){state.options^=1;head=tail;start=0;save();}
- ImGui::SameLine();
- if(ImGui::Checkbox("Sound",&sound)){state.options^=2;save();}
- bool timer=(state.options&4)!=0;
- if(ImGui::Checkbox("Campaign timer",&timer)){state.options^=4;save();}
- bool graph=(state.options&8)!=0;
- if(ImGui::Checkbox("Frame time graph",&graph)){state.options^=8;save();}
- if(InterlockedCompareExchange(&blocked,0,0))ImGui::TextWrapped("Unlocks paused until restart (developer mode or cheats).");
- static int filter;
- ImGui::SetNextItemWidth(-1);
- ImGui::Combo("##filter",&filter,"All\0Locked\0Unlocked\0Combat\0Exploration\0Equipment\0Story\0Statistics\0");
- if(filter==7){
-    auto format_time=[](const char *name,unsigned s){
-        ImGui::Text("%s   %02u:%02u:%02u",name,s/3600,(s/60)%60,s%60);
-    };
-    uint64_t run=InterlockedCompareExchange64(&campaign,0,0);
-    if(run){
-        ImGui::TextUnformatted("Current campaign");
-        format_time("Game time",(unsigned)run);
-        ImGui::Text("Enemies defeated   %u",(unsigned)(run>>32)&0x7fffffffu);
-        AcquireSRWLockShared(&history_lock);
-        CampaignRun history=displayed_run;
-        ReleaseSRWLockShared(&history_lock);
-        if(history.flags&RUN_KNOWN)
-            ImGui::Text("Saves   %u\nHealing items used   %u",history.saves,history.heals);
-        else ImGui::TextWrapped("Incomplete history. Run challenges are unavailable.");
-        ImGui::Separator();
-    }
-    if(state.reserved[1])format_time("Best finish",state.reserved[1]);
-    ImGui::Text("Lifetime\nDistinct enemies   %u\nRooms visited   %u\nWeapons equipped   %u",state.count(0,1024),state.count(1024,1280),state.count(1280,1288));return;
- }
- for(unsigned i=0;i<N;i++){
-    bool on=state.date[i]!=0,secret=!on&&(i==11||i==19||i==21);
-    if((filter==1&&on)||(filter==2&&!on)||(filter>=3&&filter!= (i<3?3:i<12?4:i<21||i==32?5:6))) continue;
-    ImGui::Separator();
-    float r=ImGui::GetFontSize();auto p=ImGui::GetCursorScreenPos();
-    badge(ImGui::GetWindowDrawList(),ImVec2(p.x+r,p.y+r),r*.88f,i,on);
-    ImGui::Indent(2.4f*r);
-    ImGui::TextWrapped("%s  /  %s",group(i),secret?"Secret":goals[i].name);
-    if(!secret) ImGui::TextWrapped("%s",goals[i].description);
-    char label[48]="Locked";
-    if(on){time_t t=state.date[i];struct tm tm={};if(!localtime_s(&tm,&t))strftime(label,sizeof label,"%Y-%m-%d %H:%M",&tm);}
-    else if(goals[i].target>1) snprintf(label,sizeof label,"%u / %u",state.progress(i),goals[i].target);
-    ImGui::ProgressBar(float(state.progress(i))/goals[i].target,ImVec2(-1,0),label);
-    ImGui::Unindent(2.4f*r);
  }
 }
 }
@@ -189,8 +143,28 @@ extern "C" void journal_frame(int w,int h,int hidden){
     if(start)start+=GetTickCount()-paused;
     paused=0;
  }
+ // During a fade, defer the toast rather than keeping a black photograph.
+ static DWORD retry;
+ bool ready=true;
+ if(head<tail && !start && wglGetCurrentContext()){
+    DWORD now=GetTickCount();
+    if(retry && DWORD(now-retry)<150)ready=false;
+    else{
+        glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+        glPixelStorei(GL_PACK_ALIGNMENT,1);
+        glPixelStorei(GL_PACK_ROW_LENGTH,0);
+        glPixelStorei(GL_PACK_SKIP_PIXELS,0);
+        glPixelStorei(GL_PACK_SKIP_ROWS,0);
+        unsigned char sample[16*16*3]={};
+        glReadPixels(w/2-8,h/2-8,16,16,GL_RGB,GL_UNSIGNED_BYTE,sample);
+        glPopClientAttrib();
+        int sum=0;for(auto value:sample)sum+=value;
+        ready=sum>sizeof(sample)*12;
+        retry=ready?0:now;
+    }
+ }
  if(head<tail && start && GetTickCount()-start>=4000){head++;start=0;}
- if(head==tail && !run && !graph)return;
+ if((!ready||head==tail) && !run && !graph)return;
  ImGui_ImplOpenGL2_NewFrame();auto &io=ImGui::GetIO();io.DisplaySize=ImVec2(w,h);io.DeltaTime=1.f/60;
  ImGui::NewFrame();auto d=ImGui::GetForegroundDrawList();
  float s=fminf(w/460.f,h/600.f);
@@ -216,17 +190,36 @@ extern "C" void journal_frame(int w,int h,int hidden){
        d->AddText(ImGui::GetFont(),15*s,{w-216*s,h-92*s},IM_COL32_WHITE,label);
     }
  }
- if(head<tail){
+ if(ready && head<tail){
  unsigned id=queue[head];
- if(!start){start=GetTickCount();if(!(state.options&2))ui_som(1);}
+ // Freeze a square from gameplay when this notification first appears.
+ static GLuint photo;
+ if(!start){
+    start=GetTickCount();
+    if(!(state.options&2))ui_som(3);
+    if(wglGetCurrentContext()){
+        GLint previous;glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous);
+        if(!photo)glGenTextures(1,&photo);
+        glBindTexture(GL_TEXTURE_2D,photo);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        int side=(w<h?w:h)/3;
+        glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGB,(w-side)/2,(h-side)/2,side,side,0);
+        glBindTexture(GL_TEXTURE_2D,previous);
+    }
+ }
  float t=(GetTickCount()-start)*.001f;
  float a=fminf(1,fminf(t,4-t)*4);a=a*a*(3-2*a);
- float x=w-450*s*a,y=20*s;
- d->AddRectFilled({x,y},{x+438*s,y+90*s},IM_COL32(18,20,24,244),5*s);
- d->AddRectFilled({x,y},{x+3*s,y+90*s},IM_COL32(195,49,43,255));
- badge(d,{x+38*s,y+45*s},24*s,id,true);
- const char* lines[]={group(id),goals[id].name,goals[id].description};
- for(int j=0;j<3;j++)d->AddText(ImGui::GetFont(),(j==1?20:15)*s,{x+78*s,y+(10+24*j)*s},j==0?IM_COL32(242,180,97,255):IM_COL32_WHITE,lines[j]);
+ const float u=fminf(w/610.f,fmaxf(.82f,h/1080.f));
+ const float x=w+2*u-334*u*a,y=26*u;
+ const ImU32 dark=IM_COL32(7,6,6,238);
+ d->AddRectFilledMultiColor({x,y},{x+312*u,y+66*u},dark,IM_COL32(5,4,4,196),IM_COL32(5,4,4,218),dark);
+ if(photo)d->AddImage((ImTextureID)photo,{x+4*u,y+4*u},{x+62*u,y+62*u},{0,1},{1,0},IM_COL32(255,239,218,255));
+ d->AddRect({x+4*u,y+4*u},{x+62*u,y+62*u},IM_COL32(208,194,163,148));
+ d->AddLine({x+74*u,y+29*u},{x+111*u,y+29*u},cor(ACENTO_VIVO),2*u);
+ d->AddText(ImGui::GetFont(),15*u,{x+74*u,y+8*u},IM_COL32(198,188,174,255),"ACHIEVEMENT UNLOCKED");
+ d->AddText(ImGui::GetFont(),22*u,{x+74*u,y+33*u},IM_COL32(244,239,229,255),goals[id].name);
+
  }
  ImGui::Render();ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
 }
