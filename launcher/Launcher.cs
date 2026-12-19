@@ -41,9 +41,9 @@ using System.Xml;
 [assembly: System.Reflection.AssemblyCompany("haaisexyz")]
 [assembly: System.Reflection.AssemblyProduct("Resident Evil: Dead Aim PC port")]
 [assembly: System.Reflection.AssemblyCopyright("MIT License, haaisexyz")]
-[assembly: System.Reflection.AssemblyVersion("1.3.1.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.1.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.3.1")]
+[assembly: System.Reflection.AssemblyVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.3.2")]
 
 static class Program
 {
@@ -658,7 +658,7 @@ class LauncherForm : Form
 #if TEST_OLD_VERSION
     const string Version = "alpha 1.0.3";   // only for testing the update flow
 #else
-    const string Version = "1.3.1";
+    const string Version = "1.3.2";
 #endif
     float k = 1f;
 

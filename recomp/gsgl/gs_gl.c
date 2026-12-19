@@ -161,7 +161,8 @@ typedef struct {
 } GlVertex;
 
 #define MAX_VERTS 65536
-static GlVertex vbuf[MAX_VERTS];
+static GlVertex vertex_store[MAX_VERTS];
+static GlVertex* vbuf = vertex_store;
 static int vcount;
 /* vertex stream: batches are appended and the buffer orphaned when full, so a batch never
    overwrites data the GPU may still be drawing from (no implicit sync per batch) */
@@ -2389,7 +2390,112 @@ static int fast_clear(const DrawState* st, int tme)
     return 1;
 }
 
+/* Morpheus uses an opaque skin strip followed by an additive reflection,
+   repeated roughly a thousand times per frame. Keep two triangle lists.
+   A new opaque strip may pass earlier reflections only if their screen
+   bounds are disjoint. Keep the original order inside each list. */
+enum { STRIP_VERTICES = 1024, STRIP_BOXES = 32 };
+typedef struct { float x0, y0, x1, y1; } StripBounds;
+typedef struct {
+    DrawState state;
+    uint8_t palette[GS_CLUT_STATE_SIZE]; /* gs_clut_state_save: 512 halfwords and CBP0/1 */
+    GlVertex vertices[STRIP_VERTICES];
+    int count;
+} StripList;
+static StripList strips[2];
+static StripBounds reflections[STRIP_BOXES];
+static int nreflections;
+static void draw_pending(void);
+
+/* The following batch may already be in vertex_store. Borrow the draw
+   state only while issuing the queued lists, including their original CLUT. */
+static void submit_strips(void)
+{
+    if (!strips[0].count) return;
+    const DrawState saved = batch_state;
+    const int count = vcount, tri = batch_tri, full = batch_full_cover, sprite = batch_sprite_first;
+    const int runs = nsruns, groups = npgrp;
+    const GLenum mode = batch_mode;
+    uint8_t palette[GS_CLUT_STATE_SIZE];
+    gs_clut_state_save(palette);
+    batch_mode = GL_TRIANGLES;
+    batch_tri = 1;
+    batch_full_cover = batch_sprite_first = nsruns = npgrp = 0;
+    for (int i = 0; i < 2; i++) {
+        StripList* list = &strips[i];
+        if (!list->count) continue;
+        batch_state = list->state;
+        gs_clut_state_restore(list->palette);
+        vbuf = list->vertices;
+        vcount = list->count;
+        list->count = 0;
+        draw_pending();
+    }
+    gs_clut_state_restore(palette);
+    vbuf = vertex_store;
+    vcount = count; batch_state = saved; batch_mode = mode;
+    batch_tri = tri; batch_full_cover = full; batch_sprite_first = sprite;
+    nsruns = runs; npgrp = groups; nreflections = 0;
+}
+
 void gs_flush(void)
+{
+    if (gs_flush_blocked) return;
+    submit_strips();
+    draw_pending();
+}
+
+void gs_strip_boundary(void)
+{
+    if (!vcount || gs_flush_blocked) return;
+    const DrawState* s = &batch_state;
+    const GsContext* c = &s->ctx;
+    const int shine = s->prim == 0x278;
+    const unsigned psm = (c->tex0 >> 20) & 63;
+    /* Only the two model passes, with paletted textures in the high
+       texture pages. Leave replays, sprites and render-target reads alone. */
+    if ((s->prim != 0x338 && !shine) || c->alpha != (shine ? 0x58 : 0x44) ||
+        c->test != 0x50000 || (c->frame >> 32) || (c->frame & 0x1ff) > 80 ||
+        ((c->frame >> 16) & 63) != 10 || (c->tex0 & 0x3fff) < 0x3800 ||
+        (psm != PSMT4 && psm != PSMT8) || !batch_tri || batch_mode != GL_TRIANGLES ||
+        gs_replaying || gs_tex_epoch || nsruns || npgrp || vcount > STRIP_VERTICES ||
+        vcount % 3 || ab_off(32)) { gs_flush(); return; }
+
+    StripBounds b = {1e9f, 1e9f, -1e9f, -1e9f};
+    for (int k = 0; k < vcount; k++) {
+        const GlVertex* v = &vbuf[k];
+        if (v->w != 1.0f) { gs_flush(); return; }
+        if (v->x < b.x0) b.x0 = v->x;
+        if (v->x > b.x1) b.x1 = v->x;
+        if (v->y < b.y0) b.y0 = v->y;
+        if (v->y > b.y1) b.y1 = v->y;
+    }
+    if (!shine) for (int i = 0; i < nreflections; i++) {
+        const StripBounds r = reflections[i];
+        if (b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0) {
+            submit_strips();
+            break;
+        }
+    }
+    StripList* list = &strips[shine];
+    uint8_t palette[GS_CLUT_STATE_SIZE];
+    gs_clut_state_save(palette);
+    if (nreflections == STRIP_BOXES || list->count + vcount > STRIP_VERTICES ||
+        (list->count && (memcmp(s, &list->state, sizeof(*s)) ||
+                         memcmp(palette, list->palette, sizeof(palette))))) submit_strips();
+    if (shine && (!strips[0].count || c->frame != strips[0].state.ctx.frame ||
+                  c->zbuf != strips[0].state.ctx.zbuf)) { gs_flush(); return; }
+    if (!list->count) {
+        list->state = *s;
+        memcpy(list->palette, palette, sizeof(palette));
+    }
+    if (shine) reflections[nreflections++] = b;
+    memcpy(list->vertices + list->count, vbuf, vcount * sizeof(*vbuf));
+    list->count += vcount;
+    vcount = 0;
+}
+
+static void draw_pending(void)
 {
     const DrawState* st = &batch_state;
     TexMemo *replay_memo = NULL, *record_memo = NULL;
@@ -2596,7 +2702,10 @@ void gs_flush(void)
                O OpenGL não pode ler e escrever a mesma textura, e o caminho antigo lia a memória do GS, que não
                tem o que já foi desenhado na placa (cores erradas). Uma cópia do alvo, feita antes deste lote,
                é o que o GS leria. */
-            static GLuint fb_tex, fb_fbo; static int fb_w, fb_h;
+            /* Keep the narrow effect surface separate from the screen. Alternating
+               them used to reallocate both textures every frame. */
+            static struct Feedback { GLuint tex, fbo; int w, h; } targets[2];
+            struct Feedback* fb = &targets[srt->vw <= 128];
             static int sonda_fb = -1; if (sonda_fb < 0) sonda_fb = SDL_getenv("RDA_SONDA_FB") != NULL;
             if (sonda_fb) {   /* diagnóstico: a área que o efeito lê x a área que ele desenha */
                 float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, q;
@@ -2607,25 +2716,22 @@ void gs_flush(void)
                 fprintf(stderr, "[fb] q%d lê x %.0f..%.0f y %.0f..%.0f (+%.0f,%.0f) | desenha x %.0f..%.0f y %.0f..%.0f | fst %d\n", g_rp_quadro,
                         u0 + ox, u1 + ox, v0 + oy, v1 + oy, ox, oy, sc_box[0] / g_scale - g_margin_x, (sc_box[0] + sc_box[2]) / g_scale - g_margin_x, sc_box[1] / g_scale, (sc_box[1] + sc_box[3]) / g_scale, (int)((st->prim >> 8) & 1));
             }
-            if (fb_w != srt->pw || fb_h != srt->ph || !fb_tex) {
-                if (!fb_tex) { glGenTextures(1, &fb_tex); glGenFramebuffers(1, &fb_fbo); }
-                glBindTexture(GL_TEXTURE_2D, fb_tex);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, srt->pw, srt->ph, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glBindFramebuffer(GL_FRAMEBUFFER, fb_fbo);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb_tex, 0);
-                fb_w = srt->pw; fb_h = srt->ph;
-            }
+            ensure_target(&fb->tex, &fb->fbo, &fb->w, &fb->h, srt->pw, srt->ph);
             {
-                /* o alvo inteiro: o efeito pode ler uma parte da tela diferente da que desenha (a transparência
-                   do personagem quando a câmera chega perto lê a imagem de outra faixa da tela). Copiar só a área
-                   do lote deixava o resto da cópia sem conteúdo: na NVIDIA isso é lixo da memória de vídeo
-                   (blocos roxos/verdes na parte de baixo da tela); no Mesa, preto. */
-                copy_target(srt->tex, fb_tex, srt->fbo, fb_fbo, srt->pw, srt->ph);
+                /* Bound the source by the shader's GS CLAMP, never by the draw rectangle.
+                   A 64x64 effect samples only the top of its 64x512 target. Include a
+                   filtering guard and keep the full allocation for normalized coordinates.
+                   Unbounded reads (including character transparency) need the whole axis. */
+                int h = srt->ph;
+                if (wmt == 1 && oy == 0 && th < srt->vh) {
+                    int end = (int)ceilf((float)th * srt->ph / srt->vh) + 2;
+                    if (end < h) h = end;
+                }
+                copy_target(srt->tex, fb->tex, srt->fbo, fb->fbo, srt->pw, h);
                 glBindFramebuffer(GL_FRAMEBUFFER, srt->fbo);   /* o lote desenha no alvo de novo */
                 glEnable(GL_SCISSOR_TEST);   /* (a tesoura do lote já foi posta acima: gs_flush liga sempre) */
             }
-            glBindTexture(GL_TEXTURE_2D, fb_tex);
+            glBindTexture(GL_TEXTURE_2D, fb->tex);
             uni4f(pcur->texofs, 1.0f / srt->vw, 1.0f / srt->vh, (ox + g_margin_x) / srt->vw, oy / srt->vh);
             uni1f(pcur->tex_alpha_scale, 128.0f);
             uni4f(pcur->rt16, (float)is16, (float)(st->texa & 0xFF), (float)((st->texa >> 32) & 0xFF), (float)((st->texa >> 15) & 1));
@@ -2831,7 +2937,7 @@ static void batch_for(int type, const GsVertex* v, int count, const GsContext* c
     if (!(st.prim & (1 << 4))) { st.ctx.tex0 = 0; st.ctx.tex1 = 0; st.ctx.clamp = 0; }
     st.epoch = gs_tex_epoch;
     if (!batch_valid || memcmp(&st, &batch_state, sizeof(st)) != 0 || mode != batch_mode || vcount + (type == 6 ? 18 : 6) > MAX_VERTS) {
-        gs_flush();
+        gs_strip_boundary();
         batch_state = st; batch_valid = 1; batch_mode = mode;
         batch_tri = type != 6;
         batch_sprite_first = type == 6 && !(st.ctx.test & 1) && !(st.ctx.frame >> 32);

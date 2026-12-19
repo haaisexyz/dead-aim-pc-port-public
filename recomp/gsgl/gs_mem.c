@@ -538,7 +538,7 @@ void gs_clut_load(uint64_t tex0)
                 memcpy(&nb[(csa * 16 + i) & 511], gs_memp + ((base + off[i]) & (GS_MEM_SIZE - 1)), 2);
         {   static long cb = -2; if (cb == -2) { const char* e = getenv("RDA_SONDA_CBP"); cb = e ? (long)strtoul(e, 0, 16) : -1; }
             if (cb >= 0 && (long)cbp == cb) { extern void host_log(const char*, ...); host_log("cbp:   carga lê entrada 240 = %04X%04X (mudou %d)\n", nb[256 + 240], nb[240], memcmp(nb, clut_buf, sizeof(nb)) != 0); } }
-        if (memcmp(nb, clut_buf, sizeof(nb))) { gs_flush(); memcpy(clut_buf, nb, sizeof(nb)); }
+        if (memcmp(nb, clut_buf, sizeof(nb))) { gs_strip_boundary(); memcpy(clut_buf, nb, sizeof(nb)); }
     }
 }
 

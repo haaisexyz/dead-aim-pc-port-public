@@ -1,6 +1,6 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.3.1](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.1)**
+**[English](#english) · [Português](#português) · [Version 1.3.2](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.2)**
 
 > **✅ VERSION 1.3.1 — SMOOTHER ROOM ENTRY, REDESIGNED MENUS AND KEY REBINDING**
 >
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.3.1
+### Installing version 1.3.2
 
-1. Download [**DeadAimPort-1.3.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.1/DeadAimPort-1.3.1.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.3.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.2/DeadAimPort-1.3.2.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,10 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.3.2
+
+- Fixed redundant rendering work during the Morpheus chase in the cargo room ([#20](https://github.com/haaisexyz/dead-aim-pc-port-public/issues/20)).
 
 ### What's new in version 1.3.1
 
@@ -210,9 +214,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.3.1
+### Instalação da versão 1.3.2
 
-1. Baixe [**DeadAimPort-1.3.1.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.1/DeadAimPort-1.3.1.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.3.2.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.2/DeadAimPort-1.3.2.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
