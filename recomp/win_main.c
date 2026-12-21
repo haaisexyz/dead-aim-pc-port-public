@@ -1421,9 +1421,15 @@ static void poll_input(void)
     // play at once. A slow frame in play used to flip to menu mode for an instant, and a held key or mouse
     // button (W, aim, fire) then stayed dead until it was let go.
     int jogo = !opt_nativa() && (em_jogo_agora() || (jogo_ant == 1 && !em_menu_firme()));
+    // Only movement held continuously from gameplay may cross a door/stair
+    // transition. A key first pressed in a menu still waits for release.
+    static unsigned char move_trava[256];
     if (jogo != jogo_ant)
     {
-        for (int vk = 1; vk < 256; vk++) trava[vk] = g_pc_keys[vk];
+        for (int vk = 1; vk < 256; vk++) {
+            if (jogo_ant < 0) move_trava[vk] = g_pc_keys[vk];
+            trava[vk] = g_pc_keys[vk];
+        }
         jogo_ant = jogo;
         g_mouse_trava = g_mb_esq || g_mb_dir || g_mb_meio || g_mb_lado;
         extern unsigned long g_vsync_count;
@@ -1431,11 +1437,16 @@ static void poll_input(void)
     }
     if (g_lightgun) poll_lightgun(ativo && jogo && !g_mouse_trava);
     g_gun_mira = g_lightgun && ativo && jogo;
-    for (int vk = 1; vk < 256; vk++) if (trava[vk] && !g_pc_keys[vk]) trava[vk] = 0;
+    for (int vk = 1; vk < 256; vk++) {
+        if (!g_pc_keys[vk]) trava[vk] = 0;
+        // Released in a menu: block any new press until released in play.
+        if (!ativo) move_trava[vk] = 1;
+        else if (!g_pc_keys[vk]) move_trava[vk] = !jogo;
+    }
     uint32_t teclado = 0;
     if (ativo)
         for (int a = 0; a < PC_N; ++a)
-            if (pc_acao_teclado(trava, a)) teclado |= 1u << a;
+            if (pc_acao_teclado(jogo && a <= PC_DIR ? move_trava : trava, a)) teclado |= 1u << a;
 
     // ---- 1. ações do PC (teclado + mouse) ----
     uint32_t acoes = 0;

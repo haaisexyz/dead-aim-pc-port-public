@@ -81,6 +81,13 @@ def manifest_link_args(gxx, spec_file):
     return args
 
 
+def resource_command(windres, resources, src, obj):
+    # On Windows, windres defaults to popen. cmd.exe splits the inferred GCC
+    # path at '(' when the profile has parentheses but no spaces (issue #23).
+    return [windres, "--use-temp-file", "-I", rel(resources), "-i", rel(src),
+            "-O", "coff", "-o", rel(obj)]
+
+
 def run(cmd, log=None):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=ROOT,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -254,7 +261,7 @@ def main():
     resources = os.path.join(ROOT, "runtime")
     src = os.path.join(resources, "rda.rc")
     obj = os.path.join(OBJ, "res.o")
-    jobs.append((src, obj, [windres, "-I", rel(resources), "-i", rel(src), "-O", "coff", "-o", rel(obj)],
+    jobs.append((src, obj, resource_command(windres, resources, src, obj),
                  [os.path.join(resources, name) for name in ("rda.ico", "title.pcm")]))
     for backend in ("dx11_window", "dx12_window"):
         src = os.path.join(RECOMP, backend + ".cpp"); obj = os.path.join(OBJ, backend + ".o")

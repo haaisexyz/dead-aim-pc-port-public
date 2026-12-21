@@ -82,7 +82,7 @@ static void shoulder_parallel_mode(uint32_t p, int wants_strafe, int preserve_mo
 static void shoulder_strafe_step(uint32_t p, uint32_t step)
 {
     const unsigned mode = rd32(p+5208);
-    if (p != shoulder_player || g_vsync_count-shoulder_input_frame > 3) return;
+    if (!shoulder_has_control || p != shoulder_player || g_vsync_count-shoulder_input_frame > 3) return;
     if (locomotion.player != p || g_vsync_count-locomotion.frame > 3) {
         memset(&locomotion,0,sizeof locomotion);
         locomotion.player = p;
@@ -189,7 +189,7 @@ static void shoulder_motion(Ctx* c)
 {
     const uint32_t p=c->r[4].uw;
     if (c->r[31].uw!=0x21D490 || p!=g_jogador || !ok_end(p) ||
-        g_vsync_count-g_pc_em_jogo_vs>3) return;
+        !shoulder_has_control || g_vsync_count-g_pc_em_jogo_vs>3) return;
     const unsigned mode=rd32(p+5208);
     const uint32_t commands = rd32(p+4876);
     const int free_move = mode == 1 && !girando && !g_guardar &&
@@ -450,7 +450,7 @@ static void shoulder_camera(Ctx *c)
 {
     const uint32_t player=g_jogador;
     if (c->r[31].uw!=0x21D8F8 || c->r[4].uw!=SHOULDER_VIEW ||
-        !ok_end(player) || shoulder_player!=player || g_vsync_count-shoulder_input_frame>3 ||
+        !shoulder_has_control || !ok_end(player) || shoulder_player!=player || g_vsync_count-shoulder_input_frame>3 ||
         g_vsync_count-g_pc_em_jogo_vs>3) { if (c->r[4].uw==SHOULDER_VIEW) { shoulder_fov(0); shoulder_far(0); } return; }
     // Aim transition: the game's aim counter (+5212) climbs 0..8 in eight frames. Shaped with smoothstep, the
     // camera leaves and settles gently while the move still takes exactly as long as the game's raise.

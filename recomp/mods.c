@@ -354,8 +354,10 @@ static void recarga_quadro(int pedido, unsigned modo, int girando_agora)
 }
 
 static void journal_player(int control);
+static int shoulder_has_control;
 void mod_antes_comandos(uint32_t jogador)
 {
+    shoulder_has_control = 0;
     extern unsigned long g_vsync_count;
     shoulder_strafe_dir = 0;
     shoulder_walk_dir = 0;
@@ -387,6 +389,7 @@ void mod_antes_comandos(uint32_t jogador)
         int controlavel = est != 3 && rd32(g_jogador + 5064) == 0 && rd32(g_jogador + 4864) != 0 && rd32(g_jogador + 4868) != 0 &&
                           rd32(0x2DE188) == 0 && !fv_nativo() && !mv_nativo() && !tela_classica();
         journal_player(controlavel);
+        shoulder_has_control = controlavel;
         if (controlavel) g_pc_em_jogo_vs = g_vsync_count;
         static int logged = -1, candidate = -1, logging = -1;
         static unsigned long changed_at;
@@ -552,7 +555,10 @@ void mod_antes_comandos(uint32_t jogador)
         }
         else
         {
-            if (quer_mira) g_mira_pelo_pc = 1;   // assume a mira se ela foi aberta pelo controle
+            if (quer_mira) {
+                g_mira_pelo_pc = 1;
+                g_guardar = 0;  // Re-press during draw cancels a pending holster.
+            }
             if (tiro_toq) ap |= CMD_TIRO;                 // cada clique é um tiro (ifShootingTrigger)
             if (tiro_seg || tiro_toq) seg |= CMD_TIRO | CMD_SEGURAR;   // seguro, como o R1 seguro
             if (g_mira_pelo_pc && !quer_mira && !g_recarga.ativa) g_guardar = 1;   // (after a reload, if let go during it)
@@ -629,7 +635,8 @@ void mod_antes_comandos(uint32_t jogador)
 
 int mod_keep_shoulder_aim(uint32_t player)
 {
-    return g_shoulder_aim && shoulder_walk_dir && player == g_jogador && !g_guardar;
+    return g_shoulder_aim && shoulder_has_control && player == g_jogador &&
+           !g_guardar && (shoulder_walk_dir || g_mira_pelo_pc);
 }
 
 // Mira na tela (gancho na entrada de func_002277D4, a0 = objeto da mira): o mouse move a mira direto,
