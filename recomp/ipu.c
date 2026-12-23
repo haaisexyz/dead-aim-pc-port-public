@@ -12,6 +12,9 @@
 #include <string.h>
 #include <setjmp.h>
 #include <math.h>
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
 #include "ipu_tab.h"
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 
@@ -216,14 +219,50 @@ static inline int pct(void) { return (ctrl >> 24) & 7; }
 
 // ------------------------------------------------------------------ IDCT 8x8 (separável, precisão de ponto flutuante)
 static float idct_c[8][8];
+#ifdef __SSE2__
+static float idct_cols[8][8];
+#endif
 static void idct_init(void)
 {
     for (int x = 0; x < 8; x++)
         for (int u = 0; u < 8; u++)
             idct_c[x][u] = (float)((u ? 0.5 : 0.5 / sqrt(2.0)) * cos((2 * x + 1) * u * M_PI / 16.0));
+#ifdef __SSE2__
+    for (int u = 0; u < 8; ++u)
+        for (int x = 0; x < 8; ++x)
+            idct_cols[u][x] = idct_c[x][u];
+#endif
 }
 static void idct(const int blk[64], int out[64])
 {
+#ifdef __SSE2__
+    // Eight pixels per row, keeping the scalar accumulation order and lrintf rounding.
+    __m128 tmp[8][2];
+    for (int y = 0; y < 8; ++y)
+    {
+        __m128 lo = _mm_setzero_ps(), hi = _mm_setzero_ps();
+        for (int u = 0; u < 8; ++u)
+        {
+            const __m128 f = _mm_set1_ps((float)blk[y * 8 + u]);
+            lo = _mm_add_ps(lo, _mm_mul_ps(f, _mm_loadu_ps(idct_cols[u])));
+            hi = _mm_add_ps(hi, _mm_mul_ps(f, _mm_loadu_ps(idct_cols[u] + 4)));
+        }
+        tmp[y][0] = lo;
+        tmp[y][1] = hi;
+    }
+    for (int y = 0; y < 8; ++y)
+    {
+        __m128 lo = _mm_setzero_ps(), hi = _mm_setzero_ps();
+        for (int v = 0; v < 8; ++v)
+        {
+            const __m128 c = _mm_set1_ps(idct_c[y][v]);
+            lo = _mm_add_ps(lo, _mm_mul_ps(c, tmp[v][0]));
+            hi = _mm_add_ps(hi, _mm_mul_ps(c, tmp[v][1]));
+        }
+        _mm_storeu_si128((__m128i*)(out + y * 8), _mm_cvtps_epi32(lo));
+        _mm_storeu_si128((__m128i*)(out + y * 8 + 4), _mm_cvtps_epi32(hi));
+    }
+#else
     float tmp[64];
     for (int y = 0; y < 8; y++)          // linhas: tmp[y][x] = sum_u c[x][u]*F[y][u]
         for (int x = 0; x < 8; x++)
@@ -237,6 +276,7 @@ static void idct(const int blk[64], int out[64])
             float s = 0; for (int v = 0; v < 8; v++) s += idct_c[y][v] * tmp[v * 8 + x];
             out[y * 8 + x] = (int)lrintf(s);
         }
+#endif
 }
 
 // ------------------------------------------------------------------ blocos

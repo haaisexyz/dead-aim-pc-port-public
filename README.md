@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.3.3](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.3)**
+**[English](#english) · [Português](#português) · [Version 1.3.4](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.4)**
 
-> **✅ VERSION 1.3.3 — WINDOWS INSTALLATION, MOVEMENT AND AIMING FIXES**
+> **✅ VERSION 1.3.4 — MOVIE PLAYBACK AND CAPTION FIXES**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.3.3 — CORREÇÕES DE INSTALAÇÃO NO WINDOWS, MOVIMENTO E MIRA**
+> **✅ VERSÃO 1.3.4 — CORREÇÕES NOS VÍDEOS E NAS LEGENDAS**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.3.3
+### Installing version 1.3.4
 
-1. Download [**DeadAimPort-1.3.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.3/DeadAimPort-1.3.3.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.3.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.4/DeadAimPort-1.3.4.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,12 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.3.4
+
+- **Movie playback (#25).** Fixed a timing issue that could drop movies to 15 FPS. The player now uses the current display field when a frame is ready on time. Faster MPEG-2 decoding reduces CPU work. The opening movie runs at its original rate of about 30 FPS.
+- **Captions.** With Movie Caption enabled, Zoom fits the picture and caption area inside the window. Turning captions off restores the selected zoom.
+- **HD movie packs.** If a replacement clip ends early or a frame cannot be read, playback returns to the original video instead of holding the last HD frame.
 
 ### What's new in version 1.3.3
 
@@ -220,9 +226,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.3.3
+### Instalação da versão 1.3.4
 
-1. Baixe [**DeadAimPort-1.3.3.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.3/DeadAimPort-1.3.3.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.3.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.4/DeadAimPort-1.3.4.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -246,6 +252,12 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.3.4
+
+- **Reprodução dos vídeos (#25).** Corrigida uma espera que podia reduzir os vídeos a 15 FPS. O player aproveita o ciclo de tela atual quando a imagem fica pronta a tempo. A decodificação MPEG-2 exige menos da CPU. A abertura roda na taxa original de aproximadamente 30 FPS.
+- **Legendas.** Com Movie Caption ativado, o modo Zoom mantém a imagem e a faixa de legendas dentro da janela. Desativar as legendas restaura o zoom escolhido.
+- **Pacotes de vídeos HD.** Se um vídeo HD terminar antes da hora ou um quadro não puder ser lido, o jogo volta ao vídeo original em vez de congelar na última imagem HD.
 
 ### Novidades da versão 1.3.3
 

@@ -90,7 +90,7 @@ static void fh_abre(unsigned lbn)
             HRESULT hr = fh_FromURL(nome, at, &rd);
             IMFAttributes_Release(at);
             if (FAILED(hr)) { LOG("[filme_hd] não abriu %ls (%08lx)\n", nome, hr); return; }
-            fh_CreateMediaType(&mt);
+            if (FAILED(fh_CreateMediaType(&mt))) { IMFSourceReader_Release(rd); return; }
             IMFMediaType_SetGUID(mt, &fh_MAJOR, &fh_VIDEO);
             IMFMediaType_SetGUID(mt, &fh_SUBTYPE, &fh_RGB32);
             hr = IMFSourceReader_SetCurrentMediaType(rd, FH_VIDEO_STREAM, NULL, mt);
@@ -100,8 +100,12 @@ static void fh_abre(unsigned lbn)
                 IMFMediaType_GetUINT64(mt, &fh_FSIZE, &fs); IMFMediaType_Release(mt);
             }
             int w = (int)(fs >> 32), h = (int)(UINT32)fs;
-            if (FAILED(hr) || w <= 0 || h <= 0) { LOG("[filme_hd] formato recusado %ls\n", nome); IMFSourceReader_Release(rd); return; }
-            if (w * h != fh_w * fh_h) { free(fh_px); fh_px = (unsigned char*)malloc((size_t)w * h * 4); }
+            if (FAILED(hr) || w <= 0 || h <= 0 || w > 16384 || h > 16384 || (long long)640 * h + w / 2 < w) { LOG("[filme_hd] formato recusado %ls\n", nome); IMFSourceReader_Release(rd); return; }
+            if (!fh_px || w != fh_w || h != fh_h) {
+                unsigned char* pixels = (unsigned char*)realloc(fh_px, (size_t)w * h * 4);
+                if (!pixels) { IMFSourceReader_Release(rd); return; }
+                fh_px = pixels;
+            }
             fh_w = w; fh_h = h; fh_rd = rd; fh_idx = -1;
             /* Full HD usa 12 linhas de margem acima e abaixo do vídeo 3x. */
             int altura_original = w == 1920 && h == 1080 ? 352 : (640 * h + w / 2) / w;
@@ -128,7 +132,9 @@ const unsigned char* filme_hd_quadro(int* w, int* h, int* novo)
         DWORD fl = 0; IMFSample* sm = NULL;
         if (FAILED(IMFSourceReader_ReadSample(fh_rd, FH_VIDEO_STREAM, 0, NULL, &fl, NULL, &sm)) || (fl & MF_SOURCE_READERF_ENDOFSTREAM) || !sm) {
             if (sm) IMFSample_Release(sm);
-            break;
+            // A short or unreadable replacement must not freeze over the original.
+            fh_fecha();
+            return NULL;
         }
         fh_idx++;
         if (fh_idx >= want) {
@@ -145,6 +151,7 @@ const unsigned char* filme_hd_quadro(int* w, int* h, int* novo)
             if (mb) IMFMediaBuffer_Release(mb);
         }
         IMFSample_Release(sm);
+        if (fh_idx >= want && !*novo) { fh_fecha(); return NULL; }
     }
     if (fh_idx < 0) return NULL;
     *w = fh_w; *h = fh_h;

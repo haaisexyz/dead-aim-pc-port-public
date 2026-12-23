@@ -3238,11 +3238,14 @@ static void filme_cheio(int W, int H, int fw, int fh, int* ox, int* oy, int* dw,
 {
     const double linhas = (double)fh * 640.0 / fw;   // GS lines in the frame (448 while a movie plays)
     const double topo = linhas * 24.0 / 448.0;
-    const double base = __atomic_load_n(&g_legendas_filme, __ATOMIC_RELAXED) ? linhas : linhas * 376.0 / 448.0;
+    const int captions = __atomic_load_n(&g_legendas_filme, __ATOMIC_RELAXED);
+    const double base = captions ? linhas : linhas * 376.0 / 448.0;
     const double faixa = base - topo;
     const double a = 4.0 * linhas / (3.0 * faixa);   // the picture's shape on screen (640x352: 1.70)
     double bw, bh;   // the picture, in window pixels
-    if (((double)W > H * a) != (g_filmes_cheios == 2)) { bh = H; bw = H * a; }
+    // Zoom can crop both the ends and the bottom of the caption line.
+    const int zoom = g_filmes_cheios == 2 && !captions;
+    if (((double)W > H * a) != zoom) { bh = H; bw = H * a; }
     else { bw = W; bh = W / a; }
     *dw = (int)(bw + 0.5);
     *dh = (int)(bh * linhas / faixa + 0.5);
