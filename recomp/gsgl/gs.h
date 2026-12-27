@@ -44,6 +44,7 @@ extern GsState gs;
 
 /* frame interpolation (interp.c) */
 #define GS_CLUT_STATE_SIZE (512 * 2 + 8)
+extern uint64_t gs_palette_generation;
 void gs_clut_state_save(uint8_t* out);
 void gs_clut_state_restore(const uint8_t* in);
 extern int gs_replaying;

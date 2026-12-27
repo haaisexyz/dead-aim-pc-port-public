@@ -1,0 +1,48 @@
+{
+  "descricao": "Terceiro slot, coleta da válvula e controle da Fong Ling no ponto original após a cutscene. Disparos sem reposicionar a personagem. A sequência pode ser interrompida por agarrões.",
+  "segundos": 96,
+  "teclas": [
+    "cross@1500",
+    "cross@1800",
+    "cross@2100",
+    "cross@2400",
+    "down@2550",
+    "down@2610",
+    "cross@2700",
+    "pcw@3666+40",
+    "cross@3702",
+    "cross@3748",
+    "cross@3836",
+    "rdir@3970+55",
+    "pcw@4033+80",
+    "rdir@4170+55",
+    "pcw@4230+100",
+    "start@4670",
+    "pcaim@4804+1120",
+    "pcfire@4840+285",
+    "pcfire@5250+280"
+  ],
+  "ini": {
+    "dev_cheats": "1",
+    "skip_intro": "1",
+    "camera_ombro": 1,
+    "resolucao_interna": 4,
+    "resolucao_dinamica": 0,
+    "vsync": 0
+  },
+  "env": {
+    "RDA_DEV_OP": "3200:2",
+    "RDA_DEV_TESTE": "3400:8:268:0",
+    "RDA_RIFLE_LOG": "1",
+    "RDA_NO_PERIODIC_BMP": "1",
+    "RDA_GPU_QUADROS": "1",
+    "RDA_INTERP": "0"
+  },
+  "fotos_vsync": [
+    3790,
+    4500,
+    5180,
+    5620
+  ],
+  "medir_de_vsync": 4804
+}

@@ -1,0 +1,9 @@
+{
+  "descricao": "Carga de disparos na sala pesada com fuzil de assalto. Verificar personagem e disparos no log antes de atribuir o resultado a Fong Ling.",
+  "segundos": 83,
+  "teclas": ["cross@1500","cross@1800","cross@2100","cross@2400","cross@2700","pcaim@3840+1020","pcfire@4010+300","pcfire@4450+300"],
+  "ini": {"dev_cheats":"1","skip_intro":"1","resolucao_interna":"4","vsync":"1","resolucao_dinamica":"1"},
+  "env": {"RDA_DEV_OP":"3200:3","RDA_DEV_TESTE":"3400:8:258:0;3770:2:6:1","RDA_GPU_QUADROS":"1","RDA_INTERP":"0","RDA_RIFLE_LOG":"1","RDA_NO_PERIODIC_BMP":"1"},
+  "fotos_vsync":[3900,4350,4800],
+  "medir_de_vsync":3900
+}

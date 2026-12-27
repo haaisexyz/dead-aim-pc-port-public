@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.3.4](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.4)**
+**[English](#english) · [Português](#português) · [Version 1.3.5](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.5)**
 
-> **✅ VERSION 1.3.4 — MOVIE PLAYBACK AND CAPTION FIXES**
+> **✅ VERSION 1.3.5 — PERFORMANCE, CAMERA AND INPUT FIXES**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.3.4 — CORREÇÕES NOS VÍDEOS E NAS LEGENDAS**
+> **✅ VERSÃO 1.3.5 — DESEMPENHO, CÂMERA E CONTROLES**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.3.4
+### Installing version 1.3.5
 
-1. Download [**DeadAimPort-1.3.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.4/DeadAimPort-1.3.4.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.3.5.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.5/DeadAimPort-1.3.5.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,14 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.3.5
+
+- **Morpheus (#20).** The renderer groups more body and reflection draws while preserving their order where faces overlap. The local chase test averaged 60 FPS at 4× internal resolution with dynamic resolution off. Results depend on hardware.
+- **Shoulder camera (#27).** Smoothed the return to normal distance after walls or furniture push the camera forward. Improved mouse capture near window borders.
+- **Advanced settings (#28).** Devices without a directional hat no longer send a phantom Up input. Controller selection now favors gamepads over keyboard receivers.
+- **Fong Ling and frame pacing.** Improved render target selection during rifle bursts and moved video buffer swaps to native code.
+- **Experimental graphics options.** F1 now offers NVIDIA DLSS Super Resolution on RTX with Direct3D 12 and a shoulder camera that can draw up to 120 views per second while turning. Restart after changing either option. The camera disables VSync and limits manual internal scale to 2×. Game logic stays at 60 Hz.
 
 ### What's new in version 1.3.4
 
@@ -226,9 +234,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.3.4
+### Instalação da versão 1.3.5
 
-1. Baixe [**DeadAimPort-1.3.4.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.4/DeadAimPort-1.3.4.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.3.5.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.5/DeadAimPort-1.3.5.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -252,6 +260,14 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.3.5
+
+- **Morpheus (#20).** O renderizador agrupa mais desenhos do corpo e dos reflexos e preserva a ordem nas áreas de sobreposição. A perseguição teve média de 60 FPS no teste local em 4× com resolução dinâmica desligada. O resultado depende do hardware.
+- **Câmera de ombro (#27).** A câmera volta suavemente à distância normal depois de se aproximar de paredes ou móveis. Melhoramos a captura do mouse nas bordas da janela.
+- **Configurações avançadas (#28).** Dispositivos sem direcional não enviam mais o comando para cima em repouso. O jogo prioriza controles em vez de receptores de teclado.
+- **Fong Ling e estabilidade dos quadros.** Melhoramos a seleção de superfícies de renderização durante rajadas de metralhadora e passamos a troca de buffers de vídeo para código nativo.
+- **Opções gráficas experimentais.** O F1 oferece NVIDIA DLSS Super Resolution em placas RTX com Direct3D 12 e câmera de ombro de até 120 Hz durante giros. Reinicie o jogo após alterar essas opções. A câmera desliga o VSync e limita a escala manual a 2×. A lógica permanece em 60 Hz.
 
 ### Novidades da versão 1.3.4
 

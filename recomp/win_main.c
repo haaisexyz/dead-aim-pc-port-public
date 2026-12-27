@@ -136,6 +136,8 @@ static void present_tex(unsigned int (*fonte)(int, int*, int*))
     g_pronto = k; g_new = 1;
     LeaveCriticalSection(&g_lock);
     conta_present();
+    extern volatile int g_interp_cfg;
+    if (g_interp_cfg==3 && PostMessageW(g_wnd,WM_APP+18,0,0)) return;
     InvalidateRect(g_wnd, 0, FALSE);
 }
 // quadros intermediários (gsgl_ponte.c): a janela já pegou a última imagem entregue?
@@ -291,15 +293,20 @@ static DWORD WINAPI joy_thread(LPVOID unused)
         if (id < 0)
         {
             const UINT n = joyGetNumDevs();
-            for (UINT i = 0; i < n && i < 16 && id < 0; i++)
+            for (UINT i = 0; i < n && i < 16; i++)
             {
+                JOYCAPSA candidate;
                 JOYINFOEX ji; memset(&ji, 0, sizeof ji); ji.dwSize = sizeof ji; ji.dwFlags = JOY_RETURNALL;
                 if (joyGetPosEx(i, &ji) != JOYERR_NOERROR) continue;
-                if (joyGetDevCapsA(i, &caps, sizeof caps) != JOYERR_NOERROR || caps.wNumButtons < 4) continue;
+                if (joyGetDevCapsA(i, &candidate, sizeof candidate) != JOYERR_NOERROR || candidate.wNumButtons < 4) continue;
+                // Keep the first fallback, but prefer a pad over keyboard receivers without a hat.
+                if (id >= 0 && !(candidate.wCaps & JOYCAPS_HASPOV)) continue;
                 id = (int)i;
-                fprintf(stderr, "[controle] DirectInput: %s (id %u, %u botões, %u eixos)\n", caps.szPname, i, caps.wNumButtons, caps.wNumAxes);
+                caps = candidate;
+                if (caps.wCaps & JOYCAPS_HASPOV) break;
             }
             if (id < 0) { InterlockedExchange(&g_joy_ok, 0); Sleep(2000); continue; }
+            fprintf(stderr, "[controle] DirectInput: %s (id %d, %u botões, %u eixos)\n", caps.szPname, id, caps.wNumButtons, caps.wNumAxes);
         }
         JOYINFOEX ji; memset(&ji, 0, sizeof ji); ji.dwSize = sizeof ji; ji.dwFlags = JOY_RETURNALL;
         if (joyGetPosEx((UINT)id, &ji) != JOYERR_NOERROR) { InterlockedExchange(&g_joy_ok, 0); id = -1; Sleep(1000); continue; }
@@ -311,7 +318,8 @@ static DWORD WINAPI joy_thread(LPVOID unused)
         for (int i = 0; i < 12; i++) if (b >> i & 1) g->wButtons |= mapa[i];
         if (b & 0x40) g->bLeftTrigger = 255;
         if (b & 0x80) g->bRightTrigger = 255;
-        if (ji.dwPOV != JOY_POVCENTERED && ji.dwPOV <= 36000)
+        // Devices without a POV hat can report zero at rest, which would mean Up.
+        if ((caps.wCaps & JOYCAPS_HASPOV) && ji.dwPOV != JOY_POVCENTERED && ji.dwPOV <= 36000)
         {
             const DWORD a = ji.dwPOV;   // hundredths of a degree, 0 = up, clockwise
             if (a >= 31500 || a <= 4500) g->wButtons |= XINPUT_GAMEPAD_DPAD_UP;
@@ -443,7 +451,8 @@ static void cursor_garante(void)
     POINT pt; int sobre = 0;
     // (focused or not: the window under the mouse decides the cursor, so a game window the mouse passes over while
     // another window has the focus must hide it too, or both arrows show)
-    if (GetCursorPos(&pt) && WindowFromPoint(pt) == g_wnd)
+    HWND under = GetCursorPos(&pt) ? WindowFromPoint(pt) : NULL;
+    if (under == g_wnd || (under && under == g_wnd_saida))
     {
         RECT r; POINT c = pt; ScreenToClient(g_wnd, &c);
         sobre = GetClientRect(g_wnd, &r) && c.x >= 0 && c.y >= 0 && c.x < r.right && c.y < r.bottom;
@@ -465,6 +474,8 @@ static void prende_mouse(int on)
     {
         RECT r; GetClientRect(g_wnd, &r); POINT a = { r.left, r.top }, b = { r.right, r.bottom };
         ClientToScreen(g_wnd, &a); ClientToScreen(g_wnd, &b); RECT c = { a.x, a.y, b.x, b.y };
+        // Keep relative input away from the resize border in windowed mode.
+        if (r.right > 4 && r.bottom > 4) InflateRect(&c, -2, -2);
         ClipCursor(&c); cursor_os(0);
     }
     else { ClipCursor(0); cursor_os(!ponteiro_proprio() || GetForegroundWindow() != g_wnd); }
@@ -2316,6 +2327,7 @@ static void aa_desenha(int x, int y, int w, int h)
     glEnd();
     pUseProgram(0);
 }
+static int dlss_cfg,live_cfg,dlss_started,live_started;
 static int g_ombro_cfg = -1, g_ui_sons = 1;   // câmera de ombro pedida (vale ao reiniciar); sons da interface
 static const char* const g_bot_nome[] = { "X", "Quadrado", "Círculo", "Triângulo", "R1", "R2", "L1", "L2" };
 static const uint32_t g_bot_bit[] = { 0x4000, 0x8000, 0x2000, 0x1000, 0x0800, 0x0200, 0x0400, 0x0100 };
@@ -2358,6 +2370,10 @@ static void menu_imgui(int W, int H)
     extern int mod_move_speed(void); extern void mod_set_move_speed(int);
     c.move_speed = mod_move_speed; c.set_move_speed = mod_set_move_speed;
     c.volume = &g_volume; c.vol_musica = &g_vol_musica; c.vol_efeitos = &g_vol_efeitos; c.fps_on = &g_fps_on; c.ws = &g_ws; c.filmes = &g_filmes_cheios; c.fs = &g_mi_fs; c.escala = &g_escala; c.nitidez = &g_nitidez; c.aa = &g_aa;
+    extern int dx12_dlss_active(void);
+    c.dlss=&dlss_cfg; c.live_view=&live_cfg;
+    c.dlss_started=dlss_started; c.live_started=live_started;
+    c.dlss_ready=dx12_dlss_active();
     c.vsync = &g_vsync; c.threads = &g_threads_cfg; c.vu1par = &g_vu1par_cfg; c.entrel = &g_entrelacado;
     c.bot_nomes = g_bot_nome; c.n_bot = 8;
     { extern int g_mouse_separado, g_mira_moderna; extern float g_mira_sens; c.mouse_separado = &g_mouse_separado; c.mira_moderna = &g_mira_moderna; c.mira_sens = &g_mira_sens;
@@ -2906,7 +2922,7 @@ static int intervalo_vsync(void)
     if (!g_vsync) return 0;
     {   // quadros intermediários ligados: uma imagem a cada atualização da tela (240 Hz = 240 imagens), o jogo segue a 60
         extern volatile int g_interp_cfg;
-        if (g_interp_cfg) { static int avisou; if (!avisou) { avisou = 1; fprintf(stderr, "[vsync] quadros intermediários: uma imagem por atualização da tela\n"); } return 1; }
+        if (g_interp_cfg && g_interp_cfg!=3) { static int avisou; if (!avisou) { avisou = 1; fprintf(stderr, "[vsync] quadros intermediários: uma imagem por atualização da tela\n"); } return 1; }
     }
     if (!quando || GetTickCount() - quando > 2000) {   // (the window may move to another display)
         quando = GetTickCount();
@@ -2955,6 +2971,37 @@ static void gl_present_real(int W, int H, int ox, int oy, int dw, int dh, const 
         }
         if (ready && !repeated && dx12_begin(W, H, &g_output_fbo)) {
             gl_compose(W, H, ox, oy, dw, dh, frame, fw, fh, src);
+            extern unsigned long g_vsync_count;
+            extern int dx12_dlss_active(void);
+            extern void dx12_dlss_frame(int);
+            extern GLuint gsgl_pt_depth[3];
+            extern int gsgl_depth_ok[3];
+            extern volatile int g_interp_cfg;
+            int k=g_lendo, valid=0;
+            if(dx12_dlss_active() && src && k>=0 && k<3 && gsgl_depth_ok[k] && !g_menu && (!g_interp_cfg || g_interp_cfg==3) &&
+               !refresh_repeat && g_pc_em_jogo_vs && g_vsync_count-g_pc_em_jogo_vs<4 && W>=2 && H>=2) {
+                static GLuint pack;
+                if(!pack) pack=sh_programa("#version 120\nvarying vec2 tc; uniform sampler2D dep;"
+                    "void main(){float z=clamp(texture2D(dep,tc).r,0.,.99999994);"
+                    "vec3 e=fract(z*vec3(1.,255.,65025.));e.xy-=e.yz/255.;gl_FragColor=vec4(e,1.);}");
+                if(pack) {
+                    pBindFramebuffer(0x8D40,g_output_fbo);
+                    glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_DITHER);
+                    glEnable(GL_SCISSOR_TEST); glScissor(W,0,W/2,H/2);
+                    glClearColor(0,0,0,0); glClear(GL_COLOR_BUFFER_BIT);
+                    glViewport(W+ox/2,(H-oy-dh)/2,dw/2,dh/2);
+                    pUseProgram(pack); glBindTexture(GL_TEXTURE_2D,gsgl_pt_depth[k]);
+                    pUniform1i(pGetUniformLocation(pack,"dep"),0);
+                    glBegin(GL_QUADS);
+                    glTexCoord2f(0,1); glVertex2f(-1,-1); glTexCoord2f(1,1); glVertex2f(1,-1);
+                    glTexCoord2f(1,0); glVertex2f(1,1); glTexCoord2f(0,0); glVertex2f(-1,1);
+                    glEnd();
+                    glDisable(GL_SCISSOR_TEST); pUseProgram(0); glBindTexture(GL_TEXTURE_2D,0);
+                    glViewport(0,0,W,H); pBindFramebuffer(0x8D40,0);
+                    valid=1;
+                }
+            }
+            dx12_dlss_frame(valid);
             g_output_fbo = 0;
             if (g_apresenta_on > 0) QueryPerformanceCounter(&g_ap_t1);
             g_ap_res = dx12_present(vx, vy, vw, vh, intervalo_vsync(), effects);
@@ -3069,7 +3116,7 @@ static void salva_config(void)
                                           "mouse_tiro_separado=", "aim_mode=", "aim_style=", "mira_sens=", "mouse_girar=", "aim_laser=",
                                           "crosshair_style=", "crosshair_color=", "crosshair_size=", "modern_look=", "dx11_sharpen=", "cfg_rev=", "interpolacao=",
                                           "camera_ombro=", "ui_sons=", "camera_fov=", "camera_moveis=", "stick_sens=", "stick_inverter_y=", "stick_camera=", "volume_musica=", "volume_efeitos=",
-                                          "modo_classico=", "stick_mira=", "mouse_nativo=", "filmes_tela_cheia=", "resolucao_dinamica=", "lightgun_style=", "lightgun_cal=" };
+                                          "modo_classico=", "stick_mira=", "mouse_nativo=", "filmes_tela_cheia=", "resolucao_dinamica=", "lightgun_style=", "lightgun_cal=", "dlss=", "camera_120=" };
     const int nk = (int)(sizeof chaves / sizeof chaves[0]);
     char val[sizeof chaves / sizeof chaves[0]][64];   // uma por chave
     snprintf(val[28], 64, "%d", g_aim_laser);
@@ -3082,6 +3129,8 @@ static void salva_config(void)
     { extern int g_stick_mira; snprintf(val[45], 64, "%d", g_classico_cfg); snprintf(val[46], 64, "%d", g_stick_mira); }
     { extern int g_mouse_nativo; snprintf(val[47], 64, "%d", g_mouse_nativo); }
     snprintf(val[48], 64, "%d", g_filmes_cheios);
+    snprintf(val[52],64,"%d",dlss_cfg);
+    snprintf(val[53],64,"%d",live_cfg);
     snprintf(val[50], 64, "%d", __atomic_load_n(&g_gun_style, __ATOMIC_RELAXED));
     snprintf(val[51], 64, "%d,%d,%d,%d", gun_cal.left,gun_cal.top,gun_cal.right,gun_cal.bottom);
     snprintf(val[49], 64, "%d", g_rdin);
@@ -3350,6 +3399,9 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     }
     switch (m)
     {
+    case WM_APP+18:
+        if(g_new && !IsIconic(h)) RedrawWindow(h,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
+        return 0;
     case WM_PAINT:
     {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
@@ -3612,6 +3664,8 @@ static void read_config(void)
 {
     int gun_style_set = 0;
     char path[MAX_PATH * 2]; snprintf(path, sizeof path, "%s\\config\\rda.ini", g_root);
+    dlss_cfg=getenv("RDA_DLSS") && atoi(getenv("RDA_DLSS"))==1;
+    live_cfg=getenv("RDA_LIVE_VIEW") && atoi(getenv("RDA_LIVE_VIEW"))==1;
     FILE* f = fopen(path, "rb"); char line[1024];
     while (f && fgets(line, sizeof line, f))
     {
@@ -3663,6 +3717,8 @@ static void read_config(void)
         if (!strncmp(line, "contraste=", 10)) { int v = atoi(line + 10); if (v >= 50 && v <= 150) g_rcon = v; }
         if (!strncmp(line, "gama=", 5)) { int v = atoi(line + 5); if (v >= 5 && v <= 20) g_rgam = v; }
         if (!strncmp(line, "nitidez=", 8)) { int v = atoi(line + 8); if (v >= 0 && v <= 100) g_nitidez = v; }
+        if (!strncmp(line,"dlss=",5)) dlss_cfg=atoi(line+5)==1;
+        if (!strncmp(line,"camera_120=",11)) live_cfg=atoi(line+11)==1;
         if (!strncmp(line, "vsync=", 6)) { int v = atoi(line + 6); g_vsync = v == 2 ? 2 : v != 0; }
         if (!strncmp(line, "volume=", 7)) { int v = atoi(line + 7); if (v >= 0 && v <= 100) g_volume = v; }
         if (!strncmp(line, "volume_musica=", 14)) { int v = atoi(line + 14); if (v >= 0 && v <= 100) g_vol_musica = v; }
@@ -3719,7 +3775,18 @@ static void read_config(void)
 #ifdef RDA_TESTE_HZ   // build de teste: quadros intermediários ligados de saída (RDA_INTERP=0 desliga)
     { extern volatile int g_interp_cfg; g_interp_cfg = 1; g_vsync = 1; fprintf(stderr, "[config] build de teste: imagens na taxa da tela, VSync ligado\n"); }
 #endif
-    if (getenv("RDA_INTERP")) { extern volatile int g_interp_cfg; g_interp_cfg = atoi(getenv("RDA_INTERP")) != 0; }
+    if (getenv("RDA_POSE_120") && atoi(getenv("RDA_POSE_120"))) { extern volatile int g_interp_cfg; g_interp_cfg = 2; g_vsync = 1; }
+    dlss_started=dlss_cfg;
+    live_started=live_cfg;
+    _putenv_s("RDA_DLSS",dlss_cfg ? "1" : "");
+    _putenv_s("RDA_LIVE_VIEW",live_cfg ? "1" : "");
+    _putenv_s("RDA_LIVE_SCALE2",live_cfg ? "1" : "");
+    fprintf(stderr,"[display] dlss=%d camera_120=%d\n",dlss_cfg,live_cfg);
+    if (live_cfg) { extern volatile int g_interp_cfg; g_interp_cfg=3; g_vsync=0; }
+    else if (getenv("RDA_UNCAPPED") && atoi(getenv("RDA_UNCAPPED"))) {
+        extern volatile int g_interp_cfg;
+        g_interp_cfg=0; g_vsync=0;
+    } else if (getenv("RDA_INTERP")) { extern volatile int g_interp_cfg; g_interp_cfg = atoi(getenv("RDA_INTERP")) != 0; }
     if (f && g_cfg_rev < 2) {
         // configs from before 0.0.18: the output post-process and maximum sharpening stacked on top of
         // each other (haloed edges, a filtered look). Start them from clean values once.
@@ -4063,7 +4130,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
                         static DWORD ini; static int fotos; if (!ini) ini = agora;
                         int seg = (int)((agora - ini) / 1000);
                         fprintf(stderr, "[teste] %3d s: tela %.1f FPS | jogo %.1f quadros/s\n", seg, (np - np0) / dt, (nf - nf0) / dt);
-                        if (seg >= 10 * (fotos + 1) && g_pronto >= 0) { char nm[32]; snprintf(nm, sizeof nm, "teste_%02d", ++fotos); tira_foto(nm); }
+                        if (seg >= 10 * (fotos + 1) && g_pronto >= 0 && !getenv("RDA_NO_PERIODIC_BMP")) { char nm[32]; snprintf(nm, sizeof nm, "teste_%02d", ++fotos); tira_foto(nm); }
                         if (seg >= g_teste_s) { fprintf(stderr, "[teste] fim\n"); fflush(stderr); PostQuitMessage(0); }
                     }
                 }
@@ -4072,7 +4139,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         }
         HANDLE waits[] = {th, g_dx_output == 12 && g_dx_redraw && !IsIconic(g_wnd) ? dx12_wait_handle() : NULL};
         const DWORD count = waits[1] ? 2 : 1;
-        const DWORD wake = MsgWaitForMultipleObjectsEx(count, waits, 4, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        const DWORD wake = MsgWaitForMultipleObjectsEx(count, waits, g_dx_redraw && !IsIconic(g_wnd) && g_dx_output==12 ? 1 : 4, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (count == 2 && wake == WAIT_OBJECT_0 + 1) dx12_wake();
         if (wake == WAIT_OBJECT_0) {
             MessageBoxA(g_wnd, "O jogo parou. Veja logs\\rda_jogo.log.", "Resident Evil: Dead Aim", MB_ICONINFORMATION);

@@ -1058,6 +1058,8 @@ static void categoria(MenuCfg* c, int cat)
             if (l_escolha("Internal resolution", "Renders the 3D scene at a multiple of the original resolution. Automatic follows the window size.", c->res_int, r, 5)) c->aplicou(MENU_RENDER);
             static const char* const dr[] = { "Off", "On" };
             if (c->res_dinamica && l_escolha("Dynamic resolution", "When the graphics card cannot keep up, renders one step lower until it can, instead of slowing the game down. The resolution above is the maximum.", c->res_dinamica, dr, 2)) c->aplicou(MENU_RENDER);
+            if (l_chave("NVIDIA DLSS", "Super Resolution on RTX GPUs with Direct3D 12. Requires a restart.", c->dlss)) c->aplicou(MENU_RENDER);
+            if (*c->dlss != c->dlss_started) l_info("DLSS", "%s", "Restart required");
             static const char* const a[] = { "Off", "FXAA", "SMAA" };
             if (l_escolha("Anti-aliasing", "Smooths jagged edges in the 3D scene. SMAA keeps more detail than FXAA.", c->aa_r, a, 3)) c->aplicou(MENU_RENDER);
             static const char* const d[] = { "Off", "Original", "Deband" };
@@ -1124,10 +1126,21 @@ static void categoria(MenuCfg* c, int cat)
         grupo("FRAME PACING");
         if (tabela("##pace"))
         {
-            static const char* const sync[] = { "Off", "Standard", "Match monitor (Auto)" };
-            if (l_escolha("VSync", "Standard saves GPU power. Match monitor uses the Windows refresh rate and repeats frames between game updates. Off may cause tearing.", c->vsync, sync, 3))
+            if (l_chave("NVIDIA DLSS", "Super Resolution on RTX GPUs with Direct3D 12. Requires a restart.", c->dlss))
+                c->aplicou(MENU_RENDER);
+            if (*c->dlss != c->dlss_started) l_info("DLSS", "%s", "Restart required");
+            else if (*c->dlss) l_info("DLSS status", "%s", c->dlss_ready ? "Ready for gameplay" : "Unavailable - check RTX / DX12");
+            static const char* const sync[] = { "Uncapped (VSync off)", "Standard VSync", "Match monitor (Auto)" };
+            if (l_escolha("Frame rate", "Uncapped disables VSync. Game logic stays at 60 Hz. Match monitor repeats frames.", c->vsync, sync, 3)) {
+                if (*c->vsync) *c->live_view=0;
                 c->aplicou(MENU_VSYNC);
-            if (*c->vsync == 2) l_info("Refresh mode", "%s", c->output && !strcmp(c->output, "Direct3D 12") ? "Auto - game stays at 60 FPS" : "Standard (requires Direct3D 12)");
+            }
+            if (l_chave("120 Hz camera", "Experimental shoulder camera. Draws a second view while turning. Caps manual internal scale at 2x. Requires a restart.", c->live_view)) {
+                if (*c->live_view) *c->vsync=0;
+                c->aplicou(MENU_VSYNC);
+            }
+            if (*c->live_view != c->live_started) l_info("Camera", "%s", "Restart required");
+            else if (*c->live_view) l_info("Camera", "%s", "Up to 120 FPS / 60 Hz logic");
             if (l_chave("FPS counter", "Shows the frame rate in the top-left corner.", c->fps_on)) c->aplicou(MENU_FPS);
             ImGui::EndTable();
         }

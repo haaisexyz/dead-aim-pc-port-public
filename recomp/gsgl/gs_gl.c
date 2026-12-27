@@ -73,7 +73,8 @@ enum { GP_OTHER, GP_3D_OPAQUE, GP_3D_BLEND, GP_GS_RTREAD, GP_GS_TEX, GP_GS_FLAT,
        GP_RELOAD, GP_AA, GP_PRESENT, GP_OVERLAY, GP_CLEAR, GP_N };
 void gp_mark(int cat);
 /* RECVX_AB=mask (test aid, with RECVX_GPU_TIME): the optimizations in mask (1 fast clear, 8 the
-   whole-target clear, 16 the capture pool, 32 same-value rewrites kept in the batch) are off in
+   whole-target clear, 16 the capture pool, 32 same-value rewrites kept in the batch,
+   64 triangle separation for reflective models) are off in
    every other 2-second log interval ("gputime: ab 0" on, "ab 1" off), so one run compares both
    under the same load */
 static int ab_mask = -1, ab_phase;
@@ -98,13 +99,25 @@ typedef struct {
     uint64_t last_use;
 } TexEntry;
 static TexEntry texcache[MAX_TEX];
-/* A hint only. Eviction and hash collisions can leave the wrong slot here,
-   so every hit still checks the full key before reusing an image. */
-static uint16_t tex_hint[1024];
+/* One-based links keep zero-initialized buckets empty. Only the GS
+   thread owns these entries. Unlink the victim before clearing it. */
+static uint16_t tex_head[1024], tex_next[MAX_TEX], tex_bucket[MAX_TEX];
+static void tex_unlink(unsigned i)
+{
+    uint16_t* link = &tex_head[tex_bucket[i]];
+    while (*link && *link != i + 1) link = &tex_next[*link - 1];
+    if (*link) *link = tex_next[i];
+}
+static void tex_link(unsigned i, unsigned bucket)
+{
+    tex_bucket[i] = bucket;
+    tex_next[i] = tex_head[bucket];
+    tex_head[bucket] = i + 1;
+}
 static int tex_matches(const TexEntry* t, uint64_t key, uint64_t content, uint32_t ch, uint32_t psm, uint64_t texa)
 {
     return t->used && t->tex0_key == key && t->content == content && t->clut_hash == ch &&
-           ((psm != PSMCT16 && psm != PSMCT24) || t->texa == texa);
+           ((!psm_is16(psm) && psm != PSMCT24) || t->texa == texa);
 }
 /* texture cache is content-addressed: games stream different textures through the same
    VRAM slots, so entries are keyed on a hash of the pages they cover */
@@ -207,7 +220,7 @@ static GLuint vao, vbo, present_vao, svao, svbo;
    nothing); the others save the work and registers of the branches. The arithmetic of a taken
    branch is the same in every variant. */
 enum { V_ATEST = 1, V_TEX = 2, V_REGION = 4, V_FOG = 8, V_SMOOTH = 16, V_RTMIX = 32, NPROG = 64 };
-typedef struct { GLint rt_size, rt_margin, meio, meio_tex, rt_texel, field_last, tme, tfx, tcc, fst, texsize, fge, fogcol, ate, atst, aref,
+typedef struct { GLint live_lens, live_pivot, live_view, rt_size, rt_margin, meio, meio_tex, rt_texel, field_last, tme, tfx, tcc, fst, texsize, fge, fogcol, ate, atst, aref,
                  tex, tex_alpha_scale, texofs, premul, zscale, clamp_mode, clamp_vals, afail_pass, rt16; } ProgUni;
 static GLuint progs[NPROG];
 static ProgUni pu[NPROG], *pcur = &pu[0];
@@ -223,7 +236,7 @@ static const char* vs_src =
     "layout(location=3) in float a_fog;\n"
     "layout(location=4) in vec2 a_clip;\n"
     "layout(location=5) in vec4 a_box;\n"
-    "uniform vec2 u_rt_size; uniform float u_rt_margin; uniform float u_zscale; uniform float u_meio;\n"
+    "uniform vec4 u_live_lens,u_live_pivot; uniform vec2 u_live_view; uniform vec2 u_rt_size; uniform float u_rt_margin; uniform float u_zscale; uniform float u_meio;\n"
     /* everything perspective-correct: for GS vertices w = 1, so that is the GS's screen-space
        interpolation; native 3D triangles stay whole where VU1 would have cut them at the guard
        band, and screen-linear colour/fog across a triangle reaching far off-screen near the
@@ -240,6 +253,18 @@ static const char* vs_src =
     /* port do Dead Aim: como no GS, um Z maior que o formato do buffer de profundidade fica no máximo dele
        (o HUD e a mira vêm com Z 0xFFFFFF num buffer de 16 bits: o OpenGL cortava tudo pelo plano de trás) */
     "  float zz = a_pos.z * u_zscale; if (w == 1.0) zz = min(zz, 1.0 - u_zscale);\n"
+    "  if(any(notEqual(u_live_view,vec2(0.)))) {\n"
+    "    vec2 focal=2.*u_live_lens.xy/u_rt_size;\n"
+    "    float invZ=(a_pos.z-u_live_lens.z*w)/u_live_lens.w;\n"
+    "    vec3 center=vec3(u_live_pivot.x,0.,u_live_pivot.y)*invZ;\n"
+    "    vec3 v=vec3(p/focal,w)-center;\n"
+    "    float s=u_live_pivot.z,c=u_live_pivot.w;\n"
+    "    float yaw=u_live_view.x,pitch=u_live_view.y;\n"
+    "    v+=vec3(yaw*(s*v.y-c*v.z),-yaw*s*v.x-pitch*v.z,yaw*c*v.x+pitch*v.y);\n"
+    "    v+=center;\n"
+    "    zz+=(v.z-w)*u_live_lens.z*u_zscale;\n"
+    "    w=v.z;p=v.xy*focal;\n"
+    "  }\n"
     "  gl_Position = vec4(p, zz * 2.0 - w, w);\n"
     "  gl_ClipDistance[0] = a_clip.x; gl_ClipDistance[1] = a_clip.y;\n"
     "  v_stq = a_stq; v_col = a_col; v_fog = a_fog; v_box = a_box;\n"
@@ -466,7 +491,7 @@ static void prog_build(int v)
                  !!(v & V_ATEST), !!(v & V_TEX), !!(v & V_REGION), !!(v & V_FOG), v & V_RTMIX ? 2 : !!(v & V_SMOOTH), fs_src);
     progs[v] = compile(vs_src, fs);
 #define U(n) pu[v].n = glGetUniformLocation(progs[v], "u_" #n)
-    U(rt_size); U(rt_margin); U(meio); U(meio_tex); U(rt_texel); U(field_last); U(tme); U(tfx); U(tcc); U(fst); U(texsize); U(fge); U(fogcol); U(ate); U(atst); U(aref);
+    U(live_lens); U(live_pivot); U(live_view); U(rt_size); U(rt_margin); U(meio); U(meio_tex); U(rt_texel); U(field_last); U(tme); U(tfx); U(tcc); U(fst); U(texsize); U(fge); U(fogcol); U(ate); U(atst); U(aref);
     U(tex); U(tex_alpha_scale); U(texofs); U(premul); U(zscale); U(clamp_mode); U(clamp_vals); U(afail_pass); U(rt16);
 #undef U
 }
@@ -536,6 +561,9 @@ static void clip_distances(int on)
 /* ---------------- render target management ---------------- */
 
 static struct { uint32_t zbp; int pw, ph; GLuint tex; uint64_t last; int zrow; } dz[8];   /* zrow: GS rows zrow.. hold depth 0 */
+// The AA pass can replace the color FBO and detach depth. Track the
+// world draw's attachment, never assume the scanout FBO still has one.
+static struct { GLuint tex; int slot; uint32_t zbp; } world_depth[512];
 static int dz_cur;   /* dz[] of the last depth_for */
 static uint64_t dz_clock;
 /* the depth texture attached to each FBO: attaching it again on every flush made the driver
@@ -1290,6 +1318,9 @@ int gs_escala_real(void) { return (int)g_scale; }   /* the scale the frames are 
 float gs_wanted_scale(void)
 {
     float s;
+    static int ceiling=-1;
+    if(ceiling<0) ceiling=getenv("RDA_LIVE_SCALE2") && atoi(getenv("RDA_LIVE_SCALE2"))==1;
+    if(ceiling && g_config.scale>2 && port_drs_teto>=2) return 2.f;
     if (g_config.scale > 0) return (float)(g_config.scale < port_drs_teto ? g_config.scale : port_drs_teto);
     s = auto_scale();
     return g_config.dyn_res && s > (float)drs_cap() ? (float)drs_cap() : s;
@@ -1397,7 +1428,7 @@ void gs_update_widescreen(void)
 }
 
 /* render target containing block address tbp (for render-to-texture) */
-static uint64_t dbg_tex0;
+
 
 
 /* GS pages covered by a render target: [fbp, fbp + count) */
@@ -1432,25 +1463,39 @@ static int rt_pages_drawn(const RenderTarget* rt, uint32_t p0, uint32_t p1)
 static uint64_t g_lote_seq;
 static RenderTarget* rt_for_texture_tbw(uint32_t tbp, uint32_t tbw, uint32_t psm, float* ox, float* oy, int* is16)
 {
-    RenderTarget* melhor = NULL;
+    /* Indexed reads always decode GS memory. Never let an incompatible
+       or unaligned newer target hide a valid overlapping texture. */
+    if (psm == PSMT8 || psm == PSMT4 || psm == PSMT8H ||
+        psm == PSMT4HL || psm == PSMT4HH || (tbp & 31)) return NULL;
+    RenderTarget *melhor = NULL, *stale = NULL;
+    const uint32_t page0 = tbp / 32;
     for (int i = 0; i < MAX_RT; i++) {
         RenderTarget* rt = &rts[i];
-        uint32_t base = rt->fbp * 32;
-        if (!rt->used || tbp < base || tbp >= base + rt_page_count(rt) * 32) continue;
-        if (rt->stale) {
-            if (rt_pages_drawn(rt, tbp / 32, tbp / 32)) { g_conflito_quadro = 1; g_conflito_fbp = rt->fbp; }
-            continue;
-        }
-        if (!rt_pages_drawn(rt, tbp / 32, tbp / 32)) continue;   /* not drawn there: GS memory holds it */
-        if (tbw && rt->fbw != tbw && melhor && melhor->fbw == tbw) continue;   /* largura diferente da leitura */
-        if (!melhor || (tbw && rt->fbw == tbw && melhor->fbw != tbw) || rt->seq > melhor->seq) melhor = rt;
+        if (!rt->used || !rt->fbw || page0 < rt->fbp ||
+            page0 >= rt->fbp + rt_page_count(rt)) continue;
+        if (psm_is16(psm) != psm_is16(rt->psm) ||
+            !rt_pages_drawn(rt, page0, page0)) continue;
+        /* Resolve all aliases before reporting a conflict. The title screen's
+           12-page surfaces overlap gameplay targets with different strides.
+           Choose by stride, then draw order, regardless of slot order. */
+        RenderTarget** slot = rt->stale ? &stale : &melhor;
+        RenderTarget* old = *slot;
+        int match = tbw && rt->fbw == tbw;
+        int old_match = old && tbw && old->fbw == tbw;
+        if (!old || match > old_match || (match == old_match && rt->seq > old->seq))
+            *slot = rt;
+    }
+    /* A stale exact layout cannot be replaced with an unrelated surface
+       of a different stride. Fall back to GS memory instead. */
+    if (stale && (!melhor || (tbw && stale->fbw == tbw &&
+        (melhor->fbw != tbw || stale->seq > melhor->seq)))) {
+        g_conflito_quadro = 1;
+        g_conflito_fbp = stale->fbp;
+        return NULL;
     }
     if (melhor) {
         RenderTarget* rt = melhor;
         uint32_t base = rt->fbp * 32, page, ph;
-        /* same pixel family only; indexed formats read the GS memory image */
-        if (psm_is16(psm) != psm_is16(rt->psm) || psm == PSMT8 || psm == PSMT4 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH) return NULL;
-        if ((tbp - base) % 32) { static int n; if (n++ < 10) host_log("gs: texture TBP=%u inside RT FBP=%u at non-page offset (tex0=%016llx)\n", tbp, rt->fbp, (unsigned long long)dbg_tex0); return NULL; }
         ph = psm_is16(rt->psm) ? 64 : 32;
         page = (tbp - base) / 32;
         *ox = (float)((page % rt->fbw) * 64);
@@ -1540,17 +1585,23 @@ void gs_notify_pages(const uint64_t* pages, int changed)
     inv_pend = 0;
 }
 
-static uint32_t clut_hash(uint64_t tex0)
+static uint32_t clut_hash(uint64_t tex0, uint64_t texa)
 {
     uint32_t psm = (tex0 >> 20) & 0x3F, n, h = 2166136261u;
     uint32_t tmp[256];
     if (psm == PSMT8 || psm == PSMT8H) n = 256;
     else if (psm == PSMT4 || psm == PSMT4HL || psm == PSMT4HH) n = 16;
     else return 0;
-    /* hash the decoded palette by decoding a 1-pixel-wide strip is overkill; decode via a fake 16x16 index ramp */
-    extern void gs_get_palette(uint64_t tex0, uint64_t texa, uint32_t* out, int n);
-    gs_get_palette(tex0, gs.texa, tmp, (int)n);
+    /* clut_lookup depends on CPSM, CSA, TEXA and the loaded palette. */
+    static uint64_t last_gen, last_format, last_alpha;
+    static uint32_t last_n, last_hash;
+    const uint64_t format = (tex0 >> 51) & 0x3ff;
+    if (last_n == n && last_gen == gs_palette_generation &&
+        last_format == format && last_alpha == texa) return last_hash;
+    gs_get_palette(tex0, texa, tmp, (int)n);
     for (uint32_t i = 0; i < n; i++) { h ^= tmp[i]; h *= 16777619u; }
+    last_n = n; last_gen = gs_palette_generation;
+    last_format = format; last_alpha = texa; last_hash = h;
     return h;
 }
 
@@ -1573,26 +1624,23 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     uint64_t key = tex0 & 0x1FFFFFFFFFFFFFull; /* TBP0..CSA; CLD excluded */
     unsigned outfits = costume_selection();
     key |= (uint64_t)outfits << 62;
-    uint32_t ch = clut_hash(tex0);
+    uint32_t ch = clut_hash(tex0, texa);
     uint32_t page0 = tbp / 32, page1 = gs_pixel_addr(psm, tbp, (tex0 >> 14) & 0x3F, w - 1, h - 1) / ((psm == PSMT4) ? 2 : 1) / 8192 + 1;
     TexEntry* e = NULL;
     uint64_t content = 0;
-    if (page1 < page0) page1 = page0;
-    if (page1 >= 512) page1 = 511;
-    ntex_before_access(page0, page1);   /* a texture overlapping a bound native slot */
+    /* GS addresses wrap at 4 MiB. Include both sides in the cache key. */
+    if (page1 <= page0) page1 += 512;
+    if (page1 > page0 + 511) page1 = page0 + 511;
+    ntex_before_access(page0, page1 < 512 ? page1 : 511);
+    if (page1 >= 512) ntex_before_access(0, page1 - 512);
     ntex_before_access(((tex0 >> 37) & 0x3FFF) / 32, ((tex0 >> 37) & 0x3FFF) / 32 + 1);
-    for (uint32_t p = page0; p <= page1; p++) content = (content ^ page_hash_get(p)) * 0x9E3779B97F4A7C15ull + p;
+    for (uint32_t p = page0; p <= page1; p++) content = (content ^ page_hash_get(p & 511)) * 0x9E3779B97F4A7C15ull + p;
 
     const unsigned bucket = (unsigned)(((key ^ content ^ ch) * 0x9E3779B97F4A7C15ull) >> 54);
-    TexEntry* hit = &texcache[tex_hint[bucket]];
-    if (!tex_matches(hit, key, content, ch, psm, texa)) {
-        hit = NULL;
-        for (int i = 0; i < MAX_TEX; i++) {
-            if (!tex_matches(&texcache[i], key, content, ch, psm, texa)) continue;
-            hit = &texcache[i];
-            tex_hint[bucket] = (uint16_t)i;
-            break;
-        }
+    TexEntry* hit = NULL;
+    for (unsigned id = tex_head[bucket]; id; id = tex_next[id-1]) {
+        TexEntry* candidate = &texcache[id-1];
+        if (tex_matches(candidate, key, content, ch, psm, texa)) { hit = candidate; break; }
     }
     if (hit) {
         hit->last_use = frame_no; *out_w = hit->w; *out_h = hit->h; return hit->tex;
@@ -1604,6 +1652,7 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
             e = &texcache[0];
             for (int i = 1; i < MAX_TEX; i++) if (texcache[i].last_use < e->last_use) e = &texcache[i];
         }
+        if (e->used) tex_unlink((unsigned)(e - texcache));
         if (e->tex && p8_antigo()) gs_tex_delete(e->tex);
         else if (e->tex) {   /* back to the pool at the next frame (a batched draw may still use it) */
             if (nd8 == cd8) { cd8 = cd8 ? cd8 * 2 : 64; d8 = realloc(d8, cd8 * sizeof *d8); }
@@ -1649,7 +1698,7 @@ static GLuint tex_get(uint64_t tex0, uint64_t texa, int* out_w, int* out_h, floa
     gq_acc(1, tq);
     e->used = 1; e->tex0_key = key; e->texa = texa; e->clut_hash = ch; e->page0 = page0; e->page1 = page1;
     e->content = content; e->w = (int)w; e->h = (int)h; e->last_use = frame_no;
-    tex_hint[bucket] = (uint16_t)(e - texcache);
+    tex_link((unsigned)(e - texcache), bucket);
     *out_w = e->w; *out_h = e->h;
     return e->tex;
 }
@@ -2290,6 +2339,12 @@ static void prog_use(int v, const DrawState* st, int premul, int tme)
     if (!progs[v]) for (int k = 0; k < V_SMOOTH; k++) if (!progs[(v & ~(V_SMOOTH - 1)) | k]) prog_build((v & ~(V_SMOOTH - 1)) | k);   /* (its family at once: one pause) */
     pcur = &pu[v];
     glUseProgram(progs[v]);
+    extern float live_yaw, live_pitch,live_lens[8];
+    if(live_yaw!=0.f || live_pitch!=0.f) {
+        uni4f(pcur->live_lens,live_lens[0],live_lens[1],live_lens[2],live_lens[3]);
+        uni4f(pcur->live_pivot,live_lens[4],live_lens[5],live_lens[6],live_lens[7]);
+    }
+    uni2f(pcur->live_view, batch_tri ? live_yaw : 0.f, batch_tri ? live_pitch : 0.f);
     uni2f(pcur->rt_size, (float)cur_rt->vw, (float)cur_rt->vh);
     uni1f(pcur->rt_margin, (float)g_margin_x);
     {   /* RDA_SEM_MEIO_PIXEL=1: sem o deslocamento de meio pixel (comparação) */
@@ -2393,7 +2448,7 @@ static int fast_clear(const DrawState* st, int tme)
 /* Morpheus uses an opaque skin strip followed by an additive reflection,
    repeated roughly a thousand times per frame. Keep two triangle lists.
    A new opaque strip may pass earlier reflections only if their screen
-   bounds are disjoint. Keep the original order inside each list. */
+   coverage is disjoint. Keep the original order inside each list. */
 enum { STRIP_VERTICES = 1024, STRIP_BOXES = 32 };
 typedef struct { float x0, y0, x1, y1; } StripBounds;
 typedef struct {
@@ -2404,8 +2459,72 @@ typedef struct {
 } StripList;
 static StripList strips[2];
 static StripBounds reflections[STRIP_BOXES];
+static int reflection_start[STRIP_BOXES];
 static int nreflections;
 static void draw_pending(void);
+
+/* GS strips use a common 1/16-pixel grid and w=1. Adjacent triangles
+   often share a whole edge. The rasterizer assigns that edge to just
+   one side. Never move a reflection across an overlapping triangle. */
+static int strip_separated(const GlVertex* a, const GlVertex* b)
+{
+    for (int i = 0; i < 3; ++i) {
+        const GlVertex *p = a+i, *q = a+(i+1)%3, *r = a+(i+2)%3;
+        float dx = q->x-p->x, dy = q->y-p->y;
+        const float side = dx*(r->y-p->y) - dy*(r->x-p->x);
+        if (side == 0) continue;
+        if (side < 0) { dx = -dx; dy = -dy; }
+        int j = 0;
+        for (; j < 3; ++j) {
+            const float x = b[j].x, y = b[j].y;
+            if ((x == p->x && y == p->y) || (x == q->x && y == q->y)) continue;
+            if (dx*(y-p->y) - dy*(x-p->x) >= 0) break;
+        }
+        if (j == 3) return 1;
+    }
+    return 0;
+}
+
+static StripBounds triangle_bounds(const GlVertex* v)
+{
+    StripBounds b = {v->x, v->y, v->x, v->y};
+    for (int k = 1; k < 3; ++k) {
+        if (v[k].x < b.x0) b.x0 = v[k].x;
+        if (v[k].x > b.x1) b.x1 = v[k].x;
+        if (v[k].y < b.y0) b.y0 = v[k].y;
+        if (v[k].y > b.y1) b.y1 = v[k].y;
+    }
+    return b;
+}
+
+static int strip_overlap(int i)
+{
+    const int end = i+1 < nreflections ? reflection_start[i+1] : strips[1].count;
+    /* Long strips can have intersecting bounds but few nearby faces.
+       Budget expensive tests separately and fail closed on either limit. */
+    const int pairs = (end-reflection_start[i])/3 * (vcount/3);
+    if (pairs > 2048) return 1;
+    int remaining = 200;
+    StripBounds boxes[STRIP_VERTICES/3];
+    if (pairs > 200)
+        for (int j = reflection_start[i]; j < end; j += 3)
+            boxes[j/3] = triangle_bounds(strips[1].vertices+j);
+    for (int k = 0; k < vcount; k += 3) {
+        const GlVertex* a = vbuf+k;
+        StripBounds box;
+        if (pairs > 200) box = triangle_bounds(a);
+        for (int j = reflection_start[i]; j < end; j += 3) {
+            if (pairs > 200) {
+                const StripBounds r = boxes[j/3];
+                if (box.x1 < r.x0 || box.x0 > r.x1 || box.y1 < r.y0 || box.y0 > r.y1) continue;
+                if (!remaining--) return 1;
+            }
+            const GlVertex* b = strips[1].vertices+j;
+            if (!strip_separated(a,b) && !strip_separated(b,a)) return 1;
+        }
+    }
+    return 0;
+}
 
 /* The following batch may already be in vertex_store. Borrow the draw
    state only while issuing the queued lists, including their original CLUT. */
@@ -2472,7 +2591,8 @@ void gs_strip_boundary(void)
     }
     if (!shine) for (int i = 0; i < nreflections; i++) {
         const StripBounds r = reflections[i];
-        if (b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0) {
+        if (b.x0 <= r.x1 && b.x1 >= r.x0 && b.y0 <= r.y1 && b.y1 >= r.y0 &&
+            (ab_off(64) || strip_overlap(i))) {
             submit_strips();
             break;
         }
@@ -2489,7 +2609,10 @@ void gs_strip_boundary(void)
         list->state = *s;
         memcpy(list->palette, palette, sizeof(palette));
     }
-    if (shine) reflections[nreflections++] = b;
+    if (shine) {
+        reflection_start[nreflections] = list->count;
+        reflections[nreflections++] = b;
+    }
     memcpy(list->vertices + list->count, vbuf, vcount * sizeof(*vbuf));
     list->count += vcount;
     vcount = 0;
@@ -2560,13 +2683,26 @@ static void draw_pending(void)
         }
         {   static int sl0 = -1; if (sl0 < 0) sl0 = SDL_getenv("RDA_SONDA_LOTE") != NULL; extern volatile int g_inventario_aberto; static int so_inv = -1; if (so_inv < 0) so_inv = SDL_getenv("RDA_SONDA_INV") != NULL; const int sl = sl0 && (!so_inv || g_inventario_aberto);
             if (sl) { extern int g_rp_quadro; fprintf(stderr, "[recarga-final] q%d alvo %u %s linhas %d..%d\n", g_rp_quadro, cur_rt->fbp, pula ? "pulada" : "feita", cur_rt->ld0, cur_rt->ld1); } }
-        if (!pula) { rt_load_from_mem(cur_rt); stat_reloads++; reload_record(cur_rt, st->epoch); rt_touch(cur_rt); }
+        if (!pula) {
+            rt_load_from_mem(cur_rt);
+            stat_reloads++;
+            /* The extra full-size GPU copy is consumed only by reload_replay.
+               Native frames already have the right pixels in cur_rt. */
+            if (g_config.interpolate) reload_record(cur_rt, st->epoch);
+            rt_touch(cur_rt);
+        }
         else cur_rt->ld0 = cur_rt->ld1 = 0;
     }
-    if (!gs_replaying && first[cur_rt - rts].how == FIRST_NONE) rt_first_draw(cur_rt, st, fbw, fpsm);
+    if (g_config.interpolate && !gs_replaying && first[cur_rt - rts].how == FIRST_NONE) rt_first_draw(cur_rt, st, fbw, fpsm);
     cur_rt->seq = ++g_lote_seq;   /* port do Dead Aim: o mais novo vale quando alvos se sobrepõem */
     glBindFramebuffer(GL_FRAMEBUFFER, cur_rt->fbo);
     depth_for(st->ctx.zbuf & 0x1FF, cur_rt->fbo, cur_rt->pw, cur_rt->ph);
+    if(batch_tri && (st->prim&0x110)==0x10) {
+        unsigned i=cur_rt->fbp&511;
+        world_depth[i].tex=dz[dz_cur].tex;
+        world_depth[i].slot=dz_cur;
+        world_depth[i].zbp=dz[dz_cur].zbp;
+    }
     glViewport(0, 0, cur_rt->pw, cur_rt->ph);
     {   static int sl0 = -1; if (sl0 < 0) sl0 = SDL_getenv("RDA_SONDA_LOTE") != NULL; extern volatile int g_inventario_aberto; static int so_inv = -1; if (so_inv < 0) so_inv = SDL_getenv("RDA_SONDA_INV") != NULL; const int sl = sl0 && (!so_inv || g_inventario_aberto);
         if (sl) { extern int g_rp_quadro; float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
@@ -2657,9 +2793,9 @@ static void draw_pending(void)
         float ox = 0, oy = 0;
         RenderTarget* srt;
         int is16 = 0;
-        dbg_tex0 = tex0;
         {   /* replay resources: the executed frame resolves, its replays reuse */
-            TexMemo* m = memo_slot(tex0, st->texa, st->epoch, !gs_replaying);
+            TexMemo* m = (g_config.interpolate || gs_replaying)
+                ? memo_slot(tex0, st->texa, st->epoch, !gs_replaying) : NULL;
             if (gs_replaying && (!m || (m->rt >= 0 ? !memo_rt_ok(m) : !m->tex))) { vcount = 0; nsruns = 0; npgrp = 0; return; }
                 /* the executed frame did not draw this (or what it sampled is gone): neither does its
                    replay (it would resolve against the state the frame left; replays load no CLUT) */
@@ -4080,6 +4216,7 @@ void gs_replay_capture(unsigned int exec_tex, uint32_t fbp, uint32_t fbw, uint32
 void gs_scene_begin(int scene)
 {
     gs_flush();
+    memset(world_depth,0,sizeof world_depth);
     scene_smooth = scene && g_config.dithering;
     scene_dith = 0;
 }
@@ -4389,11 +4526,11 @@ static struct {
     GLuint q[16]; int64_t cpu[16]; int used[16], slot;
     int n, late, late_run, severe_run, over, quiet, wait_s, lenta; uint64_t t0, last_up; double sum, worst; unsigned long lentas0, pulos0;
 } pd;
-static void port_drs_colhe(int s, int wait)
+static void port_drs_colhe(int s)
 {
     GLint avail = 1; uint64_t t;
     if (!pd.used[s]) return;
-    if (!wait) pd.geti(pd.q[s], GL_QUERY_RESULT_AVAILABLE, &avail);
+    pd.geti(pd.q[s], GL_QUERY_RESULT_AVAILABLE, &avail);
     if (!avail) return;
     pd.get64(pd.q[s], GL_QUERY_RESULT, &t);
     pd.used[s] = 0;
@@ -4417,8 +4554,13 @@ static void port_drs_fim(void);
 static void port_drs_inicio(void)
 {   /* gs_frame_begin: the queue the frame starts behind */
     if (!pd.ok || !gsgl_cfg_drs) return;
-    for (int i = 1; i < 16; i++) port_drs_colhe((pd.slot + i) & 15, 0);
-    port_drs_colhe(pd.slot, 1);   /* 16 frames ago: long done */
+    /* Consume oldest first. Never wait for telemetry or reuse a busy query. */
+    for (int i = 0; i < 16; i++) {
+        int slot = (pd.slot + i) & 15;
+        port_drs_colhe(slot);
+        if (pd.used[slot]) break;
+    }
+    if (pd.used[pd.slot]) return;
     pd.now(GL_TIMESTAMP, &pd.cpu[pd.slot]);
     pd.counter(pd.q[pd.slot], GL_TIMESTAMP);
     glFlush();   /* else the timestamp waits in the driver's command buffer until it fills (a movie frame: 14 ms "late") */
@@ -4547,9 +4689,9 @@ void gs_frame_executed(int interpolate, int direct_present)
     }
     {   /* diagnóstico: só quadros de jogo de verdade (cena cheia) contam; no 120º grava os quadros seguintes */
         static int n;
-        if (g_conflito_quadro && stat_prims > 2000 && ++n == 120) {
-            host_log("gs: leitura de alvo FBP=%u sobrescrito em parte em cena cheia: gravando quadros para diagnóstico\n", g_conflito_fbp);
-            if (gsgl_ao_ler_misturado) gsgl_ao_ler_misturado();
+        if (g_conflito_quadro && stat_prims > 2000 && (++n == 1 || n == 120)) {
+            host_log("gs: leitura de alvo FBP=%u sobrescrito em parte sem fonte compatível (quadro %d)\n", g_conflito_fbp, n);
+            if (n == 120 && gsgl_ao_ler_misturado) gsgl_ao_ler_misturado();
         }
         g_conflito_quadro = 0;
     }
@@ -4672,6 +4814,32 @@ static void blit_scanout(GLuint source, GLuint dest, int x0, int y0, int w, int 
 /* port do Dead Aim: a imagem final do quadro executado (área W x H da tela, em pixels do GS, vezes a
    resolução interna) lida da placa, linha de cima primeiro, 8 bits por canal (R no byte baixo).
    Devolve a escala usada (0: não havia imagem). */
+int gsgl_live_ready(void) { return snapshot_valid && final_world; }
+int gsgl_blit_depth(unsigned dst, int W, int H)
+{
+    RenderTarget* rt=rt_find(gs.disp_fbp,gs.disp_fbw ? gs.disp_fbw : 10);
+    if (!rt || !final_vw) return 0;
+    int s=(int)(g_scale+0.5f), x=(int)(g_margin_x*g_scale), y=0;
+    disp_ofs(W,H,s,&x,&y);
+    static GLuint reader;
+    unsigned i=rt->fbp&511,slot=world_depth[i].slot;
+    GLuint ztex=world_depth[i].tex;
+    if(!ztex || dz[slot].tex!=ztex || dz[slot].zbp!=world_depth[i].zbp ||
+       x<0 || y<0 || x+W*s>dz[slot].pw || y+H*s>dz[slot].ph) return 0;
+    if(!reader) glGenFramebuffers(1,&reader);
+    glBindFramebuffer(GL_FRAMEBUFFER,reader);
+    extern void GLAPIENTRY glDrawBuffer(GLenum mode);
+    extern void GLAPIENTRY glReadBuffer(GLenum mode);
+    glDrawBuffer(0); glReadBuffer(0); // GL_NONE on a depth-only FBO
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,ztex,0);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dst);
+    glDisable(GL_SCISSOR_TEST);
+    glBlitFramebuffer(x,y,x+W*s,y+H*s,0,0,W*s,H*s,GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,0,0);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    return 1;
+}
+
 int gsgl_blit_final(unsigned int dst_fbo, int W, int H);
 int gsgl_le_final(uint32_t* out, int W, int H, int bgra)
 {
@@ -4731,6 +4899,11 @@ int gsgl_replay_fim(unsigned int dst_fbo, int W, int H)
     if (rt) {
         disp_ofs(W, H, s, &x0, &y0);
         blit_scanout(rt->fbo, dst_fbo, x0, y0, W * s, H * s, scanout_edge(W, s));
+        extern volatile int g_interp_cfg;
+        if(g_interp_cfg==3) {
+            extern int live_depth_requested,live_depth_valid;
+            live_depth_valid=live_depth_requested && gsgl_blit_depth(dst_fbo,W,H);
+        }
         ok = s;
     }
     rt_restore();

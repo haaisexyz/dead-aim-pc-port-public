@@ -35,3 +35,7 @@ The launcher is compiled with the C# compiler of the .NET Framework 4, part of W
   original No-Interlacing patch. The port supports applying a user's local copy, as described
   in the README. Widescreen uses the port's own 16:9 projection.
 - Fonts are not distributed: the launcher and the menu use fonts already installed on Windows.
+
+## NVIDIA DLSS
+
+This software contains source code provided by NVIDIA Corporation. The optional NVIDIA runtime and SDK components in the release are covered by [NVIDIA's license](runtime/ngx/LICENSE.txt) and excluded from the project's MIT license. Source builds can install the optional module with tools/build_ngx.cmd.

@@ -300,6 +300,20 @@ void dev_comandos(void)
     }
     const unsigned op = dev_opcoes();
     const uint32_t ch = dev_char();
+    /* Count spent rounds before the optional magazine refill. */
+    static int trace_rifle = -1;
+    if (trace_rifle < 0) trace_rifle = getenv("RDA_RIFLE_LOG") != NULL;
+    if (trace_rifle) {
+        static uint32_t owner, previous;
+        const int rifle = ch && rd32(ch + 0x14) == 6;
+        const uint32_t rounds = rifle ? rd32(ch + 0x54 + 4 * 6) : 0;
+        if (rifle && owner == ch && previous > rounds)
+            fprintf(stderr, "[rifle] v%lu player=%s room=%u/%u spent=%u remaining=%u\n",
+                (unsigned long)g_vsync_count, ch == DEV_CHARS ? "Bruce" : "Fongling",
+                rd32(0x2D0568), rd32(0x2D056C), previous - rounds, rounds);
+        owner = rifle ? ch : 0;
+        previous = rifle && (op & DEV_OP_SEM_RECARGA) ? dev_capacidade(6) : rounds;
+    }
     if ((op & DEV_OP_SEM_RECARGA) && ch) {
         const uint32_t w = rd32(ch + 0x14);
         if (w < 8) { const int cap = dev_capacidade((int)w); if (cap && (int)rd32(ch + 0x54 + 4 * w) < cap) wr32(ch + 0x54 + 4 * w, (uint32_t)cap); }

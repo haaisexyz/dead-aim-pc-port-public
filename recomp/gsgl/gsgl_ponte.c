@@ -99,6 +99,13 @@ void gsgl_cfg_texturas(const char* pasta, const char* pasta_cache, int ligado)
 // mesmo número de vértices, na mesma ordem de ocorrência. Um trecho sem par, ou que andou demais (troca
 // de câmera), aparece como no último quadro; um quadro quase sem pares (corte de cena) aparece inteiro.
 volatile int g_interp_cfg = 0;          // desligado (texturas erradas e quedas no PC do usuário, 2026-11-30); só RDA_INTERP=1 liga, para testes
+/* Optional presentation experiment. The EE clock stays at 60 Hz.
+   Replay one pose at half time, then publish the untouched game frame. */
+static int pose_mode, pose_sent, live_mode;
+int live_depth_requested,live_depth_valid;
+float live_yaw, live_pitch, live_lens[8];
+extern int shoulder_view_read(float out[8],unsigned long tick);
+extern int gsgl_live_ready(void);
 static int g_interp;                    // o quadro atual está sendo gravado (decidido na troca)
 static void aplica_cfg(void);
 void gs_renderer_init(void);
@@ -233,7 +240,7 @@ static int casa(Quadro* c, const Quadro* a)
         e->k = ck; e->v = (uint32_t)s;
     }
     for (size_t i = 0; i < cap; i++) occ[i].v = UINT32_MAX;
-    size_t casados = 0;
+    size_t casados = 0, moved = 0;
     for (size_t s = 0; s < c->nseg; s++) {
         const Seg* cs = &c->seg[s];
         Ent* o = tab_pos(occ, cap, cs->key);
@@ -248,15 +255,17 @@ static int casa(Quadro* c, const Quadro* a)
             const Ev* ce = &c->ev[c->vev[cs->v0 + j]];
             const Ev* ae = &a->ev[a->vev[as->v0 + j]];
             int fc = ce->reg == 0x04 || ce->reg == 0x0c, fa = ae->reg == 0x04 || ae->reg == 0x0c;
-            if (fc != fa) { ok = 0; break; }
+            if (fc != fa || (pose_mode && ce->reg != ae->reg)) { ok = 0; break; }
             int dx = abs((int)(ce->v & 0xFFFF) - (int)(ae->v & 0xFFFF)), dy = abs((int)((ce->v >> 16) & 0xFFFF) - (int)((ae->v >> 16) & 0xFFFF));
             if (dx > maxd) maxd = dx;
             if (dy > maxd) maxd = dy;
         }
         if (!ok || maxd > 160 * 16) continue;   // andou mais de 160 pixels num quadro: não é o mesmo objeto (ou a câmera cortou)
         for (uint32_t j = 0; j < cs->nv; j++) { c->par[cs->v0 + j] = a->ev[a->vev[as->v0 + j]].v; c->tem[cs->v0 + j] = 1; }
+        if (maxd >= 2) moved += cs->nv;
         casados += cs->nv;
     }
+    if (pose_mode && (moved < 3 || casados * 2 < c->nvv)) return 0;
     return casados * 4 >= c->nvv;   // menos de 1/4 dos vértices com par: corte de cena
 }
 static uint64_t mistura_v(uint32_t reg, uint64_t a, uint64_t b, float t)
@@ -292,11 +301,11 @@ static int desenha_intermedio(unsigned int dst_fbo, float t)
         if (ev_epoca(e)) gs_tex_epoch = (uint32_t)i + 1;
         if (r == EV_IMG || r == 0x53 || r == 0x54) continue;   // o replay não escreve na memória de vídeo
         uint64_t v = e->v;
-        if (eh_vertice(r)) { if (q->tem[vi]) v = mistura_v(r, q->par[vi], v, t); vi++; }
+        if (!live_mode && eh_vertice(r)) { if (q->tem[vi]) v = mistura_v(r, q->par[vi], v, t); vi++; }
         gs_exec_reg((int)r, v);
     }
     if (g_config.anti_aliasing || g_config.dithering) gs_scene_aa(gs.disp_fbp, gs.disp_fbw ? gs.disp_fbw : 10);
-    int ok = gsgl_replay_fim(dst_fbo, g_iW, g_iH) > 0;
+    int ok = gsgl_replay_fim(dst_fbo, g_iW, g_iH)>0;
     gs_replaying = 0;
     gs = salvo; gs_tex_epoch = ep;
     return ok;
@@ -310,13 +319,14 @@ static void interp_troca(void)
     int livre = 0; while (livre == q_rec || livre == q_cur) livre++;
     q_ant = q_cur; q_cur = q_rec; q_rec = livre;
     quadro_limpa(&g_q[q_rec], g_q[q_cur].est);
-    g_cur_ok = q_ant >= 0 && casa(&g_q[q_cur], &g_q[q_ant]);
-    if (q_ant >= 0 && !g_cur_ok) g_n_corte++;
+    g_cur_ok = live_mode ? gsgl_live_ready() : q_ant >= 0 && casa(&g_q[q_cur], &g_q[q_ant]);
+    if (!live_mode && q_ant >= 0 && !g_cur_ok) g_n_corte++;
     if (g_t_quadro) {
         uint64_t d = agora - g_t_quadro;
         if (d > 5000000 && d < 70000000) g_dur = (g_dur * 7 + d) / 8;
     }
     g_t_quadro = agora;
+    pose_sent = 0;
     g_final_mostrado = !g_cur_ok;
 }
 
@@ -516,6 +526,9 @@ int gsgl_escala_atual(void) { return gs_escala_real(); }   // a escala de agora 
 int gsgl_compartilhado(void) { return g_ok == 1 && g_compart; }
 void* volatile gsgl_cerca_pronto[3];
 void* volatile gsgl_cerca_usado[3];
+GLuint gsgl_pt_depth[3];
+int gsgl_depth_ok[3];
+extern int gsgl_blit_depth(unsigned,int,int);
 static GLuint pt_tex[3], pt_fbo[3]; static int pt_w[3], pt_h[3], pt_ult = -1;
 static uint64_t pt_version[3], pt_sequence;
 static void prepara_slot(int k, int tw, int th)
@@ -540,6 +553,14 @@ static void prepara_slot(int k, int tw, int th)
         glBindTexture(GL_TEXTURE_2D, 0);
         glBindFramebuffer(GL_FRAMEBUFFER, pt_fbo[k]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pt_tex[k], 0);
+        if(getenv("RDA_DLSS") && atoi(getenv("RDA_DLSS"))==1) {
+            if(!gsgl_pt_depth[k]) glGenTextures(1,&gsgl_pt_depth[k]);
+            glBindTexture(GL_TEXTURE_2D,gsgl_pt_depth[k]);
+            glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT32F,tw,th,0,GL_DEPTH_COMPONENT,GL_FLOAT,NULL);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,gsgl_pt_depth[k],0);
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         pt_w[k] = tw; pt_h[k] = th;
     }
@@ -561,6 +582,7 @@ static void interp_proximo(void); static void interp_teste(void);
 unsigned int gsgl_quadro_tex(int k, int W, int H, uint32_t fbp_pag, uint32_t fbw, uint32_t psm, int* ow, int* oh)
 {
     if (k < 0 || k > 2) return 0;
+    gsgl_depth_ok[k]=0;
     int novo = g_pacotes != 0 || pt_ult < 0;
     int tw, th, ok = 0, proximo_feito = 0;
     uint64_t tq0 = SDL_GetTicksNS();
@@ -581,7 +603,7 @@ unsigned int gsgl_quadro_tex(int k, int W, int H, uint32_t fbp_pag, uint32_t fbw
             interp_troca();
             interp_teste();
             interp_proximo(); proximo_feito = 1;
-            if (g_interp && g_cur_ok) { g_ns_fim += SDL_GetTicksNS() - tq0; log_tempo(); return 0; }
+            if (g_interp && g_cur_ok && !live_mode) { g_ns_fim += SDL_GetTicksNS() - tq0; log_tempo(); return 0; }
         }
     }
     else
@@ -598,6 +620,7 @@ unsigned int gsgl_quadro_tex(int k, int W, int H, uint32_t fbp_pag, uint32_t fbw
     if (novo) {
         pt_version[k] = 0;
         ok = gsgl_blit_final(pt_fbo[k], W, H) > 0;
+        if(ok && gsgl_pt_depth[k]) gsgl_depth_ok[k]=gsgl_blit_depth(pt_fbo[k],W,H);
     }
     else if (pt_ult != k)
     {   // nada novo: repete a última imagem nesta textura
@@ -662,6 +685,15 @@ static void interp_teste(void)
 static void interp_proximo(void)
 {
     int quer = g_interp_cfg && g_compart;
+    pose_mode = g_interp_cfg == 2;
+    // Use only the current packet stream. No vertex matching or previous pose.
+    live_mode = g_interp_cfg == 3;
+    if (pose_mode || live_mode) {
+        extern unsigned long g_vsync_count;
+        extern volatile unsigned long g_pc_em_jogo_vs;
+        unsigned long last = g_pc_em_jogo_vs;
+        quer = quer && last && g_vsync_count - last <= 3;
+    }
     if (g_interp && quer) return;   // o começo do próximo quadro fica para quando ele for executado
     if (g_interp)
     {
@@ -677,7 +709,7 @@ static void interp_proximo(void)
     g_interp = 1; q_cur = q_ant = -1; g_cur_ok = 0;
     quadro_limpa(&g_q[q_rec], 0);
     g_q[q_rec].iniciado = 1; g_q[q_rec].inicio = gs; gs_tex_epoch = 0;
-    fprintf(stderr, "[interp] quadros intermediários ligados\n");
+    fprintf(stderr,live_mode ? "[camera] segunda vista por entrada, sem mistura de vertices\n" : "[interp] quadros intermediários ligados\n");
 }
 /* imagem intermediária (ou a do próprio quadro, t = 1) na textura k da janela */
 unsigned int gsgl_intermedio_tex(int k, int* ow, int* oh)
@@ -686,7 +718,16 @@ unsigned int gsgl_intermedio_tex(int k, int* ow, int* oh)
     int s = gs_escala_real(), tw = g_iW * s, th = g_iH * s, ok;
     uint64_t t0 = SDL_GetTicksNS();
     prepara_slot(k, tw, th);
-    if (g_t_alvo >= 1.0f || !g_cur_ok) { ok = gsgl_blit_final(pt_fbo[k], g_iW, g_iH) > 0; g_final_mostrado = 1; g_n_final++; }
+    gsgl_depth_ok[k]=0;
+    if(live_mode) {
+        if(!g_cur_ok) return 0;
+        live_depth_requested=gsgl_pt_depth[k]!=0;
+        live_depth_valid=0;
+        ok=desenha_intermedio(pt_fbo[k],1.f);
+        gsgl_depth_ok[k]=ok && live_depth_valid;
+        g_final_mostrado=1;
+        g_n_inter++; g_ns_inter+=SDL_GetTicksNS()-t0;
+    } else if (g_t_alvo >= 1.0f || !g_cur_ok) { ok = gsgl_blit_final(pt_fbo[k], g_iW, g_iH) > 0; g_final_mostrado = 1; g_n_final++; }
     else { ok = desenha_intermedio(pt_fbo[k], g_t_alvo); g_n_inter++; g_ns_inter += SDL_GetTicksNS() - t0; }
     if (!ok) { g_final_mostrado = 1; return 0; }
     publica_slot(k);
@@ -695,7 +736,8 @@ unsigned int gsgl_intermedio_tex(int k, int* ow, int* oh)
         static uint64_t ult; uint64_t agora = SDL_GetTicksNS();
         if (!ult) ult = agora;
         if (agora - ult > 10000000000ull) {
-            fprintf(stderr, "[interp] em 10 s: %lu intermediárias (%.2f ms cada), %lu do próprio quadro, %lu cortes; quadro do jogo a cada %.2f ms\n",
+            if(live_mode) fprintf(stderr,"[camera] vistas=%lu media=%.2f ms\n",g_n_inter,g_n_inter ? g_ns_inter / 1e6 / g_n_inter : 0.0);
+            else fprintf(stderr, "[interp] em 10 s: %lu intermediárias (%.2f ms cada), %lu do próprio quadro, %lu cortes; quadro do jogo a cada %.2f ms\n",
                     g_n_inter, g_n_inter ? g_ns_inter / 1e6 / g_n_inter : 0.0, g_n_final, g_n_corte, g_dur / 1e6);
             g_n_inter = g_n_final = g_n_corte = 0; g_ns_inter = 0; ult = agora;
         }
@@ -711,7 +753,34 @@ void gsgl_interp_tick(void)
     extern int gs_flips_pendentes(void);
     // o próximo quadro já chegou (o desenho está atrás): só a imagem deste (uma cópia), e ele em seguida
     double t = g_cur_ok && gs_flips_pendentes() <= 0 ? (double)(SDL_GetTicksNS() - g_t_quadro) / (double)g_dur : 1.0;
-    g_t_alvo = t >= 1.0 ? 1.0f : (float)t;
+    if(live_mode) {
+        if(!g_cur_ok || t>=0.85) { g_final_mostrado=1; return; }
+        // Start before half-tick to leave time for the GPU submission.
+        if(t<0.37) return;
+        extern volatile int g_host_rx,g_host_ry,g_pc_mdx,g_pc_mdy;
+        extern int g_shoulder_aim,g_stick_inv,g_mouse_inv_pc;
+        extern float g_stick_sens,g_mira_sens,g_mouse_sens_pc;
+        g_final_mostrado=1;
+        extern unsigned long g_vsync_count;
+        if(!g_shoulder_aim || !shoulder_view_read(live_lens,g_vsync_count)) return;
+        float rx=(g_host_rx-128)/127.f,ry=(g_host_ry-128)/127.f;
+        rx=fabsf(rx)>.1f?copysignf((fabsf(rx)-.1f)/.9f,rx):0;
+        ry=fabsf(ry)>.1f?copysignf((fabsf(ry)-.1f)/.9f,ry):0;
+        float sens=.0024f*g_mira_sens*g_mouse_sens_pc;
+        live_yaw=rx*.014f*g_stick_sens+__atomic_load_n(&g_pc_mdx,__ATOMIC_RELAXED)*sens;
+        live_pitch=ry*.011f*g_stick_sens*(g_stick_inv?-1:1)+__atomic_load_n(&g_pc_mdy,__ATOMIC_RELAXED)*sens*(g_mouse_inv_pc?-1:1);
+        if(fabsf(live_yaw)+fabsf(live_pitch)>.00001f && fabsf(live_yaw)+fabsf(live_pitch)<.05f)
+            rda_entrega_intermedio();
+        live_yaw=live_pitch=0;
+        return;
+    }
+    if (pose_mode) {
+        /* Pending flips take priority. Limit the replay to one per tick,
+           and never start it once the half-tick deadline has passed. */
+        if (pose_sent && t < 0.5) return;
+        g_t_alvo = !pose_sent && t < 0.5 ? 0.5f : 1.0f;
+        pose_sent = 1;
+    } else g_t_alvo = t >= 1.0 ? 1.0f : (float)t;
     rda_entrega_intermedio();
 }
 

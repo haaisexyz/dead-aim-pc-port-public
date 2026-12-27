@@ -9,6 +9,8 @@ typedef struct
 {
     // configurações (o menu muda direto; depois chama aplicou(item))
     float* mouse_sens; int *mouse_inv, *mouse_on, *bot_esq, *bot_dir;   // bot_*: índice em bot_nomes
+    int *dlss, *live_view;
+    int dlss_started,live_started,dlss_ready;
     int *volume, *fps_on, *ws, *fs, *escala, *nitidez, *aa, *vsync, *threads, *vu1par, *entrel;
     int *res_int, *aa_r, *dith, *brilho, *contraste, *gama, *texturas_hd;
     int *res_dinamica;               // lower the internal resolution while the GPU cannot keep up (gs_gl.c port_drs_fim)

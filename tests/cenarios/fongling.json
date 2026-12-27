@@ -1,0 +1,12 @@
+{
+ "descricao":"Terceiro slot do navio. Bruce coleta a válvula na sala 12 e atravessa o depósito pelo lado do diário. Depois da cena, reposiciona Fong Ling na outra ponta do corredor para evitar agarrões. Validar os tiros com tools/medir_rajadas.py.",
+ "segundos": 102,
+ "teclas":["cross@1500","cross@1800","cross@2100","cross@2400","down@2550","down@2610","cross@2700",
+ "pcw@3666+40","cross@3702","cross@3748","cross@3836",
+ "rdir@3970+55","pcw@4033+80","rdir@4170+55","pcw@4230+100","start@4670",
+ "pcaim@5170+830","pcfire@5206+285","pcfire@5606+280"],
+ "ini":{"dev_cheats":"1","skip_intro":"1","camera_ombro":1,"resolucao_interna":4,"resolucao_dinamica":0,"vsync":1},
+ "env":{"RDA_DEV_OP":"3200:2","RDA_DEV_TESTE":"3400:8:268:0;4950:8:269:1","RDA_RIFLE_LOG":"1","RDA_NO_PERIODIC_BMP":"1","RDA_GPU_QUADROS":"1","RDA_INTERP":"0"},
+ "fotos_vsync":[3790,4500,5090,5540,5940],
+ "medir_de_vsync":5170
+}

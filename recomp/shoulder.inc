@@ -16,6 +16,36 @@ static void guest_write_float(uint32_t addr,float v) { uint32_t n; memcpy(&n,&v,
 static uint32_t shoulder_player;
 static unsigned long shoulder_input_frame;
 static float shoulder_yaw, shoulder_pitch;
+// Coherent camera sample for the GS thread. Never write a virtual tick to EE memory.
+static struct { unsigned long tick; float v[8]; } live_camera;
+static unsigned char live_lock;
+int shoulder_view_read(float out[8], unsigned long tick) {
+    if(__atomic_test_and_set(&live_lock,__ATOMIC_ACQUIRE)) return 0;
+    int valid=live_camera.tick && tick-live_camera.tick<=2;
+    if(valid) memcpy(out,live_camera.v,sizeof live_camera.v);
+    __atomic_clear(&live_lock,__ATOMIC_RELEASE);
+    return valid;
+}
+static void shoulder_view_publish(float side,float boom) {
+    static int enabled=-1;
+    if(enabled<0) enabled=getenv("RDA_LIVE_VIEW") && atoi(getenv("RDA_LIVE_VIEW"))==1;
+    if(!enabled) return;
+    // 22FB6C -> 108B10. Projected Z = A + B / distance.
+    float zn=guest_float(SHOULDER_VIEW+212), zf=guest_float(SHOULDER_VIEW+216);
+    float n=guest_float(SHOULDER_VIEW+220), f=guest_float(SHOULDER_VIEW+224);
+    float d=guest_float(SHOULDER_VIEW+200);
+    float fx=d*guest_float(SHOULDER_VIEW+204),fy=d*guest_float(SHOULDER_VIEW+208);
+    if(!(fx>0 && fy>0 && n>0 && f>n && zn!=zf)) return;
+    float a=(n*zf-f*zn)/(f-n),b=f*n*(zf-zn)/(f-n);
+    float v[8]={fx,fy,a,b,-side,boom,sinf(shoulder_pitch),cosf(shoulder_pitch)};
+    if(__atomic_test_and_set(&live_lock,__ATOMIC_ACQUIRE)) return;
+    live_camera.tick=g_vsync_count;
+    memcpy(live_camera.v,v,sizeof v);
+    __atomic_clear(&live_lock,__ATOMIC_RELEASE);
+    if(getenv("RDA_CAM_LOG") && g_vsync_count%120==0)
+        fprintf(stderr,"[lens] %.2f %.2f A=%f B=%f pivot=%.2f %.2f\n",fx,fy,a,b,-side,boom);
+}
+
 enum {
     PLAYER_MOVE_MODE = 5216,
     PLAYER_MOVE_MODE_TIMER = 5224,
@@ -342,7 +372,7 @@ static int shoulder_target_hit;
 typedef struct {
     RigVector start, direction;
     float range, distance;
-    uint32_t scene;
+    uint64_t scene;
     unsigned long frame;
 } ShoulderCast;
 static ShoulderCast shoulder_boom_cast, shoulder_edge_casts[4], shoulder_reticle_cast;
@@ -381,14 +411,20 @@ static float shoulder_cast_body(Ctx *c,RigVector start,RigVector dir,float range
     const float p[3]={start.x,start.y,start.z}, d[3]={dir.x,dir.y,dir.z};
     return shoulder_trace_with(c,f_0022DD68,p,d,range);
 }
+/* 0x2DE16C only identifies the active inventory. Invalidate the rays
+   when crossing rooms with the same character as well. */
+static uint64_t shoulder_scene_key(void)
+{
+    return ((uint64_t)rd32(0x2DE16C)<<32) | ((rd32(0x2D0568)&65535u)<<16) | (rd32(0x2D056C)&65535u);
+}
 static float shoulder_cached_cast(Ctx *c,ShoulderCast *cache,RigVector start,RigVector dir,
-                                  float range,unsigned max_age) {
+                                  float range,unsigned max_age,int body) {
     // Refresh stationary rays periodically so doors and scene changes can affect them.
-    const uint32_t scene=rd32(0x2DE130+60);
+    const uint64_t scene=shoulder_scene_key();
     if (cache->frame && g_vsync_count-cache->frame<max_age && cache->scene==scene && cache->range==range &&
         memcmp(&cache->start,&start,sizeof start)==0 && memcmp(&cache->direction,&dir,sizeof dir)==0)
         return cache->distance;
-    const float distance=shoulder_cast(c,start,dir,range);
+    const float distance=body ? shoulder_cast_body(c,start,dir,range) : shoulder_cast(c,start,dir,range);
     *cache=(ShoulderCast){start,dir,range,distance,scene,g_vsync_count};
     return distance;
 }
@@ -446,6 +482,7 @@ float mod_cam_fov_base(void)   // the game's own vertical field of view in degre
     return d>0.001f && sy>1.0f ? 2.0f*atanf(240.0f/(sy*d))*(180.0f/3.14159265f) : 0;
 }
 
+#include "shoulder_distance.h"
 static void shoulder_camera(Ctx *c)
 {
     const uint32_t player=g_jogador;
@@ -470,7 +507,7 @@ static void shoulder_camera(Ctx *c)
     // at once when something gets in the way (never a frame inside a wall) and grows back with an easing
     // (about a quarter of a second), so leaving a corridor or a doorway does not jerk the view.
     static const float RADIUS=1.4f, MARGIN=0.9f;
-    float hit=shoulder_cached_cast(c,&shoulder_boom_cast,pivot,dir,range,4);
+    float hit=shoulder_cached_cast(c,&shoulder_boom_cast,pivot,dir,range,4,0);
     const RigVector up=rv_scale(down,-1);
     const RigVector off[4]={rv_scale(right,RADIUS),rv_scale(right,-RADIUS),rv_scale(up,RADIUS),rv_scale(up,-RADIUS)};
     // The four edge rays take turns, two per frame (left/right, then up/down); the other pair's last hit is
@@ -478,12 +515,20 @@ static void shoulder_camera(Ctx *c)
     // never missed, and an edge is at most a frame late, well inside the margin. (Each ray runs the game's own
     // collision query; eight a frame while aiming cost up to 1.4 ms in the Lounge, more in big rooms.)
     static float edge_hit[4]={1e9f,1e9f,1e9f,1e9f}; static unsigned long edge_frame;
-    if (g_vsync_count-edge_frame>2) for (int i=0;i<4;++i) edge_hit[i]=1e9f;   // a cut: no stale hits
+    static uint64_t last_scene;
+    const uint64_t current_scene=shoulder_scene_key();
+    static uint32_t last_player;
+    const int changed_scene=last_scene!=current_scene || last_player!=player;
+    last_player=player;
+    last_scene=current_scene;
+    if (changed_scene || g_vsync_count-edge_frame>2) for (int i=0;i<4;++i) edge_hit[i]=1e9f;   // a cut: no stale hits
     edge_frame=g_vsync_count;
     for (int i=0;i<4;++i) {
         if (i/2==(g_vsync_count&1) || edge_hit[i]>1e8f)
-            edge_hit[i]=shoulder_cached_cast(c,&shoulder_edge_casts[i],rv_add(pivot,off[i]),dir,range,4);
-        hit=fminf(hit,edge_hit[i]);
+            edge_hit[i]=shoulder_cached_cast(c,&shoulder_edge_casts[i],rv_add(pivot,off[i]),dir,range,4,0);
+        // A miss returns the old ray length. It is not an obstacle when
+        // the boom grows on the intervening tick (leaving aim).
+        if (edge_hit[i]<shoulder_edge_casts[i].range) hit=fminf(hit,edge_hit[i]);
     }
     float want=hit<range ? fmaxf(0,hit-MARGIN) : range;
     // Furniture: counters, tables, beds and crates are not in the wall layers above. They are in the
@@ -501,25 +546,27 @@ static void shoulder_camera(Ctx *c)
         const RigVector across=rv_scale(right,RADIUS);
         // centre every frame, the two sides in turn (as the edge rays above)
         static float side_hit[2]={1e9f,1e9f}; static unsigned long side_frame;
-        if (g_vsync_count-side_frame>2) side_hit[0]=side_hit[1]=1e9f;
+        if (changed_scene || g_vsync_count-side_frame>2) side_hit[0]=side_hit[1]=1e9f;
         side_frame=g_vsync_count;
-        float h=shoulder_cast_body(c,shin,fdir,range*flat_len);
-        { const int k=(int)(g_vsync_count&1); side_hit[k]=shoulder_cast_body(c,k ? rv_sub(shin,across) : rv_add(shin,across),fdir,range*flat_len); }
-        for (int k=0;k<2;++k) { if (side_hit[k]>1e8f) side_hit[k]=shoulder_cast_body(c,k ? rv_sub(shin,across) : rv_add(shin,across),fdir,range*flat_len); h=fminf(h,side_hit[k]); }
+        /* Layer 8 is the walking boundary. Reuse only bit-identical
+           stationary queries, refreshing the centre every second tick. */
+        static ShoulderCast body_cast[3];
+        float h=shoulder_cached_cast(c,&body_cast[2],shin,fdir,range*flat_len,2,1);
+        for (int k=0;k<2;++k) {
+            if (k==(int)(g_vsync_count&1) || side_hit[k]>1e8f) {
+                RigVector start=k ? rv_sub(shin,across) : rv_add(shin,across);
+                side_hit[k]=shoulder_cached_cast(c,&body_cast[k],start,fdir,range*flat_len,4,1);
+            }
+            if (side_hit[k]<body_cast[k].range) h=fminf(h,side_hit[k]);
+        }
         if (h<range*flat_len) {
             body_edge=(h-MARGIN)/flat_len;
             body_hit=fmaxf(BODY_MIN,body_edge);
             want=fminf(want,body_hit);
         }
     }
-    static struct { uint32_t player; unsigned long frame; float dist; } boom_state;
-    if (boom_state.player!=player || g_vsync_count-boom_state.frame>3) boom_state.dist=want;   // cut: no easing
-    else {
-        if (want<boom_state.dist) boom_state.dist=want;
-        else boom_state.dist+=(want-boom_state.dist)*0.16f;
-    }
-    boom_state.player=player; boom_state.frame=g_vsync_count;
-    const float distance=fminf(boom_state.dist,range);
+    static ShoulderDistance boom_state;
+    const float distance=shoulder_distance(&boom_state,g_vsync_count,changed_scene,range,want);
     {   static int lg=-1; if (lg<0) lg=getenv("RDA_CAM_LOG")!=NULL;
         if (lg) { const RigVector e=rv_add(pivot,rv_scale(dir,distance));
                   fprintf(stderr,"[camera] v%lu blend %.2f range %.2f hit %.2f dist %.2f pivot %.1f %.1f %.1f below %.2f\n",
@@ -535,6 +582,7 @@ static void shoulder_camera(Ctx *c)
     shoulder_view_row(view,0,right,eye);
     shoulder_view_row(view,1,look_down,eye);
     shoulder_view_row(view,2,look,eye);
+    shoulder_view_publish((7.f-blend)*distance/range,(24.f-10.f*blend)*distance/range);
 }
 static void shoulder_calc_target(Ctx *c) {
     const uint32_t camera=SHOULDER_VIEW;
@@ -564,7 +612,7 @@ static void shoulder_calc_target(Ctx *c) {
     float distance;
     {
         ShoulderCast *k=&shoulder_reticle_cast;
-        const uint32_t scene=rd32(0x2DE130+60);
+        const uint64_t scene=shoulder_scene_key();
         const RigVector moved=rv_sub(eye,k->start);
         const unsigned long age=g_vsync_count-k->frame;
         if (k->frame && k->scene==scene && k->range==500.0f &&

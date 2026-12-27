@@ -17,6 +17,40 @@
 #include "dx12_native_window.h"
 #include "dx_output.h"
 
+
+namespace {
+struct SuperResolution {
+    HMODULE mod{};
+    wchar_t dir[MAX_PATH]{};
+    unsigned (*eval)(ID3D12Device*,ID3D12GraphicsCommandList*,ID3D12Resource*,UINT,UINT,UINT,UINT,const wchar_t*){};
+    void (*stop)(){};
+    bool attempted{}, failed{}, valid{}, reset=true;
+    unsigned frames{};
+    bool load() {
+        if(attempted) return eval && !failed;
+        attempted=true;
+        if(!getenv("RDA_DLSS") || atoi(getenv("RDA_DLSS"))!=1) return false;
+        wchar_t path[MAX_PATH]{};
+        DWORD len=GetModuleFileNameW(nullptr,dir,MAX_PATH);
+        if(!len || len>=MAX_PATH-24 || !wcsrchr(dir,L'\\')) return false;
+        wcsrchr(dir,L'\\')[1]=0;
+        wcscat(dir,L"ngx");
+        swprintf(path,MAX_PATH,L"%ls\\rda_dlss.dll",dir);
+        mod=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(mod) {
+            stop=reinterpret_cast<decltype(stop)>(GetProcAddress(mod,"rda_dlss_shutdown"));
+            if(stop) eval=reinterpret_cast<decltype(eval)>(GetProcAddress(mod,"rda_dlss_eval"));
+        }
+        std::fprintf(stderr,"[dlss] bridge=%d\n",eval!=nullptr);
+        return eval!=nullptr;
+    }
+} sr;
+}
+extern "C" int dx12_dlss_active() { return sr.eval && !sr.failed; }
+extern "C" void dx12_dlss_frame(int valid) {
+    sr.valid=valid;
+    if(!valid) sr.reset=true;
+}
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr UINT buffers = 3; // storage capacity, only allocate the third image for high refresh
@@ -259,6 +293,7 @@ bool create_shared_image(Frame& f, int w, int h)
     D3D12_HEAP_PROPERTIES heap = {};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    if(sr.load()) w+=w/2;
     const auto image = Dx12Scene::render_texture(w, h, format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
     if (FAILED(d.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &image,
         D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&f.image)))) return false;
@@ -339,6 +374,8 @@ bool resize(int w, int h, int render_width, int render_height)
                      render_width, render_height);
         return true;
     }
+    if(sr.stop) sr.stop();
+    sr.reset=true;
     release_frames();
 #ifndef RDA_D3D12_NATIVE_ONLY
     if (!d.native) while (glGetError() != GL_NO_ERROR) {}
@@ -483,6 +520,13 @@ static bool present_frame(int x, int y, int w, int h, int vsync, int sharpen, ui
     const UINT source = repeat ? d.last : index;
     Frame& input = d.frames[source];
     const auto input_state = d.native ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_COMMON;
+    if(!repeat && !d.native && interop_value && sr.valid && dx12_dlss_active()) {
+        unsigned result=sr.eval(d.device.Get(),d.list.Get(),input.image.Get(),d.width,d.height,index,sr.reset,sr.dir);
+        sr.failed=result!=0;
+        if(sr.failed || sr.frames++%120==0)
+            std::fprintf(stderr,"[dlss] eval=%08x frames=%u size=%ux%u reset=%d\n",result,sr.frames,d.width,d.height,sr.reset);
+        sr.reset=false;
+    }
     d.list->SetPipelineState(d.pipeline.Get());
     const D3D12_RESOURCE_BARRIER to_draw[] = {
         transition(f.backbuffer.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET),
@@ -567,6 +611,9 @@ void dx12_shutdown(void)
 #ifndef RDA_D3D12_NATIVE_ONLY
     if (!d.native && gl.bind_fbo) gl.bind_fbo(framebuffer, 0);
 #endif
+    if(sr.stop) sr.stop();
+    if(sr.mod) FreeLibrary(sr.mod);
+    sr={};
     release_frames();
     if (d.event) CloseHandle(d.event);
     if (d.latency) CloseHandle(d.latency);

@@ -18,6 +18,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -162,6 +163,22 @@ def main():
         os.environ["TMP"] = os.environ["TEMP"] = os.environ["TMPDIR"] = tmp
     for d in (GEN, OBJ, CFG, os.path.dirname(EXE), os.path.join(ROOT, "disco", "vu1"), os.path.join(ROOT, "disco", "vu0")):
         os.makedirs(d, exist_ok=True)
+
+    # The updater preserves bin/. Stage the optional release runtime after updates.
+    ngx = os.path.join(ROOT, "runtime", "ngx")
+    if os.path.isdir(ngx):
+        dest = os.path.join(os.path.dirname(EXE), "ngx")
+        os.makedirs(dest, exist_ok=True)
+        for name in ("LICENSE.txt", "nvngx_dlss.dll", "rda_dlss.dll"):
+            src, dst = os.path.join(ngx, name), os.path.join(dest, name)
+            if os.path.isfile(src) and (not os.path.isfile(dst) or
+                    os.stat(src).st_size != os.stat(dst).st_size or
+                    os.stat(src).st_mtime_ns != os.stat(dst).st_mtime_ns):
+                try:
+                    shutil.copy2(src, dst + ".new")
+                    os.replace(dst + ".new", dst)
+                except OSError as err:
+                    say("Optional DLSS runtime: " + str(err))
 
     # 1. executable from the disc (only when the disc changes)
     progress(0, 100, "Reading the game executable from your disc")
