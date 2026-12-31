@@ -1,12 +1,12 @@
 # Resident Evil: Dead Aim PC Port
 
-**[English](#english) · [Português](#português) · [Version 1.3.5](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.5)**
+**[English](#english) · [Português](#português) · [Version 1.3.6](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/tag/v1.3.6)**
 
-> **✅ VERSION 1.3.5 — PERFORMANCE, CAMERA AND INPUT FIXES**
+> **✅ VERSION 1.3.6 — SHOULDER CAMERA HOTFIX**
 >
 > The game is playable from start to finish and has been tested by several players. Bugs can still happen: please report them in [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 >
-> **✅ VERSÃO 1.3.5 — DESEMPENHO, CÂMERA E CONTROLES**
+> **✅ VERSÃO 1.3.6 — HOTFIX DA CÂMERA DE OMBRO**
 >
 > O jogo é jogável do começo ao fim e foi testado por vários jogadores. Ainda podem aparecer bugs: relate em [Issues](https://github.com/haaisexyz/dead-aim-pc-port-public/issues).
 
@@ -20,9 +20,9 @@
 
 Fan-made native Windows port of Resident Evil: Dead Aim (PS2). Requires your own original disc image. No game data included.
 
-### Installing version 1.3.5
+### Installing version 1.3.6
 
-1. Download [**DeadAimPort-1.3.5.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.5/DeadAimPort-1.3.5.zip) and extract it into a new, empty folder.
+1. Download [**DeadAimPort-1.3.6.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.6/DeadAimPort-1.3.6.zip) and extract it into a new, empty folder.
 2. Open **Resident Evil Dead Aim.exe** in the extracted folder.
 3. Select **Select your ISO** or drop your own USA disc image (**SLUS-20669**) onto the window. If **Prepare the game** appears, select it to start setup.
 4. Wait for setup to finish, then select **Board**. In game, press **F1** to open settings.
@@ -46,6 +46,10 @@ Download the original file with the **Raw** button, save it as **SLUS-20669_FBB5
 - 64-bit Windows 10 or 11 and a GPU with OpenGL 3.3 or newer.
 - An ISO made from your own original USA disc (**SLUS-20669**).
 - About 2 GB of free disk space for the tools and build, in addition to your ISO.
+
+### What's new in version 1.3.6
+
+- **Shoulder camera (#29).** Fixed the view flickering between the shoulder camera and the original camera when a frame ran late, common in heavier spots or on slower PCs. The same fault could cancel a reload halfway.
 
 ### What's new in version 1.3.5
 
@@ -234,9 +238,9 @@ Fan project by **haaisexyz**. It is unaffiliated with Capcom or Sony. Trademarks
 
 Port nativo de fãs para Windows de *Resident Evil: Dead Aim* (PS2). Requer uma imagem ISO feita do seu próprio disco original da edição americana (**SLUS-20669**).
 
-### Instalação da versão 1.3.5
+### Instalação da versão 1.3.6
 
-1. Baixe [**DeadAimPort-1.3.5.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.5/DeadAimPort-1.3.5.zip) e extraia o pacote em uma pasta nova e vazia.
+1. Baixe [**DeadAimPort-1.3.6.zip**](https://github.com/haaisexyz/dead-aim-pc-port-public/releases/download/v1.3.6/DeadAimPort-1.3.6.zip) e extraia o pacote em uma pasta nova e vazia.
 2. Abra **Resident Evil Dead Aim.exe** na pasta extraída.
 3. Clique em **Select your ISO** ou arraste a sua ISO para a janela. Se aparecer **Prepare the game**, clique para iniciar a preparação.
 4. Aguarde a preparação e clique em **Board**. Durante o jogo, pressione **F1** para abrir as configurações.
@@ -260,6 +264,10 @@ Baixe o arquivo original pelo botão **Raw**, salve-o como **SLUS-20669_FBB5290C
 - Windows 10 ou 11 de 64 bits e GPU com OpenGL 3.3 ou superior.
 - ISO do seu disco original americano (**SLUS-20669**).
 - Cerca de 2 GB de espaço livre para as ferramentas e a compilação, além do espaço ocupado pela sua ISO.
+
+### Novidades da versão 1.3.6
+
+- **Câmera de ombro (#29).** Corrigida a imagem que alternava entre a câmera de ombro e a original quando um quadro atrasava, comum em pontos pesados ou em PCs mais lentos. A mesma falha podia cancelar a recarga no meio.
 
 ### Novidades da versão 1.3.5
 
