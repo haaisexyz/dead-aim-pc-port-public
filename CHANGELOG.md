@@ -1,3 +1,13 @@
+# Hotfix (after 1.3.5)
+
+## English
+
+- **Shoulder camera (#29).** Fixed the view flickering between the shoulder camera and the original camera when a frame ran late, common in heavier spots or on slower PCs. The same fault could cancel a reload halfway.
+
+## Português
+
+- **Câmera de ombro (#29).** Corrigida a imagem que alternava entre a câmera de ombro e a original quando um quadro atrasava, comum em pontos pesados ou em PCs mais lentos. A mesma falha podia cancelar a recarga no meio.
+
 # 1.3.5
 
 ## English

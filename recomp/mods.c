@@ -355,15 +355,25 @@ static void recarga_quadro(int pedido, unsigned modo, int girando_agora)
 
 static void journal_player(int control);
 static int shoulder_has_control;
+// A late frame makes the game run its logic twice (or more) before it draws: gp-18348 is the step being run, gp-18344
+// how many there are. func_001D7904 clears the player's "takes commands" flag (+4864) in the first step and keeps the
+// held commands for the others.
+#define LOGIC_STEP 0x31C544u
 void mod_antes_comandos(uint32_t jogador)
 {
+    const int had_control = shoulder_has_control && ok_end(jogador) && jogador == g_jogador;
     shoulder_has_control = 0;
     extern unsigned long g_vsync_count;
-    shoulder_strafe_dir = 0;
-    shoulder_walk_dir = 0;
-    shoulder_stick_m = 0;
     if (ok_end(jogador)) g_jogador = jogador;
     if (!ok_end(g_jogador)) return;
+    // Issue #29: that cleared flag read as "no control" in the extra steps, so the frame was drawn with the game's own
+    // camera (and a turn or a reload stopped halfway). The player still has control: same directions, no new input.
+    const int repeated_step = had_control && rd32(LOGIC_STEP) > 0 && rd32(g_jogador + 4864) == 0;
+    if (!repeated_step) {
+        shoulder_strafe_dir = 0;
+        shoulder_walk_dir = 0;
+        shoulder_stick_m = 0;
+    }
     rato_teste();
     {   // test (RDA_INV_DUMP=<vsync>): the inventory block and the weapon data, once
         static long at = -2; if (at == -2) { const char* e = getenv("RDA_INV_DUMP"); at = e ? atol(e) : -1; }
@@ -386,7 +396,7 @@ void mod_antes_comandos(uint32_t jogador)
         // A file picked up from the floor opens the reader (file_view) outside the inventory: 0x2DE188 stays 0 and the
         // game keeps handing commands to the player, so clicks went to aim/fire and the pages never turned.
         extern int fv_nativo(void), mv_nativo(void), tela_classica(void);
-        int controlavel = est != 3 && rd32(g_jogador + 5064) == 0 && rd32(g_jogador + 4864) != 0 && rd32(g_jogador + 4868) != 0 &&
+        int controlavel = est != 3 && rd32(g_jogador + 5064) == 0 && (repeated_step || rd32(g_jogador + 4864) != 0) && rd32(g_jogador + 4868) != 0 &&
                           rd32(0x2DE188) == 0 && !fv_nativo() && !mv_nativo() && !tela_classica();
         journal_player(controlavel);
         shoulder_has_control = controlavel;
@@ -400,6 +410,11 @@ void mod_antes_comandos(uint32_t jogador)
             logged = candidate;
         }
         if (!controlavel) { giro_restaura(); gm_restaura(); gm_falta = 0; g_recarga.ativa = g_recarga.pendente = 0; return; }
+        if (repeated_step) {
+            // The forced turn speeds (Q and the native mouse) are the angle for one step: nothing more in this one.
+            if (girando || gm_ativo) for (uint32_t f = 5272; f <= 5280; f += 4) wr32(g_jogador + f, 0);
+            return;
+        }
     }
     { extern void dev_comandos(void); dev_comandos(); }   // developer mode: queued commands (safe moment)
     uint32_t modo = rd32(g_jogador + 5208);
